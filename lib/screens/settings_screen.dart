@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'main.dart'; 
+import '../main.dart'; 
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});

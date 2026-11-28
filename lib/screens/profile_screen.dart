@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'main.dart' show globalUserStatus; 
-import 'widgets.dart';
+import '../main.dart' show globalUserStatus; 
+import '../widgets.dart';
 import 'achievements_screen.dart';
 import 'profile_edit_screen.dart'; 
 import 'settings_screen.dart'; // ПІДКЛЮЧЕНО ЕКРАН НАЛАШТУВАНЬ

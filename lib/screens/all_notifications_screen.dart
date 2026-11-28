@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'widgets.dart';
-import 'main.dart' show MainNavigator; // Уникаємо конфлікту кольорів
+import '../widgets.dart';
+import '../main.dart' show MainNavigator; // Уникаємо конфлікту кольорів
 
 class AllNotificationsScreen extends StatelessWidget {
   const AllNotificationsScreen({super.key});

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'home_screen.dart';
-import 'history_screen.dart';
-import 'dictionary_screen.dart';
-import 'onboarding_screen.dart';
+import 'screens/home_screen.dart';
+import 'screens/history_screen.dart';
+import 'screens/dictionary_screen.dart';
+import 'screens/onboarding_screen.dart';
 
 const Color bgColor = Color(0xFFDEE6F2);
 const Color fontColor = Color(0xFF2D4B63);

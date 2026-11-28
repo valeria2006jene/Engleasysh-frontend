@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'widgets.dart';
+import '../widgets.dart';
 import 'all_notifications_screen.dart';
 
 
