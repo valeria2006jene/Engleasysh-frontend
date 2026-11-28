@@ -1,11 +1,6 @@
 import 'package:flutter/material.dart';
 import 'widgets.dart';
 
-// ======================================================
-// ГОЛОВНИЙ ЕКРАН ENGLEASYSH
-// Розмова відображається всередині екрана,
-// без окремого модального вікна.
-// ======================================================
 
 class HomeScreen extends StatefulWidget {
   final String userName;
@@ -115,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen>
 
     _pulseController.repeat(reverse: true);
 
-    // Демонстрація проходить один раз: рівно 4 ситуації.
+  
     for (final scenario in _mockData) {
       if (!mounted || !_isConversationActive) return;
 
@@ -166,8 +161,6 @@ class _HomeScreenState extends State<HomeScreen>
       );
     }
 
-    // Усі 4 ситуації показані.
-    // Демонстрація завершується без повторення.
     if (!mounted || !_isConversationActive) return;
 
     setState(() {
@@ -178,10 +171,6 @@ class _HomeScreenState extends State<HomeScreen>
 
     _pulseController.stop();
   }
-
-  // ======================================================
-  // ДОДАВАННЯ ПОВІДОМЛЕНЬ
-  // ======================================================
 
   void _addMessage(String text, bool isUser) {
     if (!mounted) return;
@@ -206,9 +195,6 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
-  // ======================================================
-  // ЗАВЕРШЕННЯ РОЗМОВИ
-  // ======================================================
 
   void _endConversation() {
     _pulseController.stop();
@@ -222,9 +208,6 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
-  // ======================================================
-  // ТЕКСТОВИЙ СТАТУС
-  // ======================================================
 
   String get _statusText {
     switch (_currentState) {
@@ -241,9 +224,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  // ======================================================
-  // МІКРОФОН
-  // ======================================================
 
   Widget _buildMicrophone({
     required bool compact,
@@ -341,10 +321,7 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  // ======================================================
-  // ПОВІДОМЛЕННЯ
-  // ======================================================
-
+  
   Widget _buildMessage(_ConversationMessage message) {
     final isUser = message.isUser;
 

@@ -33,7 +33,7 @@ class AchievementsScreen extends StatelessWidget {
       ),
       body: SafeArea(
         child: Padding(
-          // Сильно збільшено бокові відступи (з 32 до 48), щоб картки стиснулися
+
           padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 10),
           child: GridView.builder(
             itemCount: achievements.length,
