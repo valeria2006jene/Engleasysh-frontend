@@ -70,7 +70,6 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     await Future.delayed(const Duration(seconds: 1));
 
     if (mounted) {
-      // ЗАПИСУЄМО ДАНІ В ГЛОБАЛЬНІ ЗМІННІ
       globalUserName = 'USER';
       globalUserAvatar = 'https://cdn-icons-png.flaticon.com/512/2991/2991148.png'; 
       
@@ -78,7 +77,6 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
         SnackBar(content: Text('Успішний тестовий вхід: $globalUserName')),
       );
 
-      // ВИКЛИКАЄМО НАВІГАТОР БЕЗ ПАРАМЕТРІВ
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(
@@ -92,6 +90,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   Widget _buildInputCard({required Widget child}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -114,7 +113,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             child: Form(
               key: _formKey,
               child: Column(
@@ -126,13 +125,15 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                     style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: fontColor),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 36),
                   _buildInputCard(
                     child: TextFormField(
                       decoration: const InputDecoration(
                         labelText: 'Email або Номер телефону',
                         border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                        isDense: true,
+                        contentPadding: EdgeInsets.fromLTRB(20, 12, 20, 8),
+                        errorStyle: TextStyle(fontSize: 12, height: 1.1),
                       ),
                       validator: _validateEmailOrPhone,
                     ),
@@ -143,7 +144,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                       decoration: InputDecoration(
                         labelText: 'Пароль',
                         border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                        errorStyle: const TextStyle(fontSize: 12, height: 1.1),
                         suffixIcon: IconButton(
                           icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility, color: Colors.grey),
                           onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
