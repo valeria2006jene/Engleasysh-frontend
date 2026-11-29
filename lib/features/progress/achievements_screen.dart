@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../widgets.dart';
+import '../../core/widgets.dart';
 
 class AchievementsScreen extends StatelessWidget {
   const AchievementsScreen({super.key});

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../widgets.dart';
+import '../../core/widgets.dart';
 
 
 class HomeScreen extends StatefulWidget {

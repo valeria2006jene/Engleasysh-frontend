@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
-import '../services/vocab_api.dart';
-import '../widgets.dart';
+import '../../services/vocab_api.dart';
+import '../../core/widgets.dart';
+import '../../models/vocab_word.dart';
 
 class DictionaryScreen extends StatefulWidget {
   final String userName;

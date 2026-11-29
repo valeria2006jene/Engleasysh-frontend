@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../main.dart'; 
+import '../../main.dart'; 
 import 'registration_screen.dart';
 
 class OnboardingScreen extends StatefulWidget {
