@@ -1,31 +1,12 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
-
-class VocabWord {
-  final String id;
-  final String wordEn;
-  final String translationUa;
-  VocabWord({required this.id, required this.wordEn, required this.translationUa});
-
-  factory VocabWord.fromJson(Map<String, dynamic> json) => VocabWord(
-        id: json['id'] ?? '',
-        wordEn: json['word_en'] ?? '',
-        translationUa: json['translation_ua'] ?? '',
-      );
-}
+import '../core/app_config.dart';
+import '../models/vocab_word.dart';
 
 class VocabApi {
-  static String get baseUrl {
-    if (kIsWeb) return 'http://localhost:8000';
-    if (Platform.isAndroid) return 'http://10.0.2.2:8000'; // реальний телефон: IP комп'ютера
-    return 'http://localhost:8000';
-  }
-
   Future<List<VocabWord>> getWords() async {
     final res = await http
-        .get(Uri.parse('$baseUrl/api/words'))
+        .get(Uri.parse('${AppConfig.baseUrl}/api/words'))
         .timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) {
       throw Exception('Сервер повернув ${res.statusCode}: ${utf8.decode(res.bodyBytes)}');
@@ -37,7 +18,7 @@ class VocabApi {
   Future<void> addWords(List<String> words) async {
     final res = await http
         .post(
-          Uri.parse('$baseUrl/api/words'),
+          Uri.parse('${AppConfig.baseUrl}/api/words'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({'words': words}),
         )

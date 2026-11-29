@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:image_picker/image_picker.dart';
-import '../main.dart';
-import '../widgets.dart' show SafeAvatar; 
+import '../../main.dart';
+import '../../core/widgets.dart' show SafeAvatar; 
 
 class ProfileEditScreen extends StatefulWidget {
   final String? initialName;

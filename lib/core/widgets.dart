@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'screens/profile_screen.dart'; 
-import 'screens/settings_screen.dart'; // ПІДКЛЮЧЕНО ЕКРАН НАЛАШТУВАНЬ
+import '../features/progress/profile_screen.dart'; 
+import '../features/settings/settings_screen.dart'; // ПІДКЛЮЧЕНО ЕКРАН НАЛАШТУВАНЬ
 
 const Color bgColor = Color(0xFFDEE6F2);
 const Color fontColor = Color(0xFF2D4B63);
