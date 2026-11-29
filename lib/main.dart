@@ -42,7 +42,7 @@ class EnglysyshApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: "Englysysh",
+      title: "Engleasysh",
 
       theme: ThemeData(
         scaffoldBackgroundColor: bgColor,
