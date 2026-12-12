@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/widgets.dart';
-
+import '../../models/audio_chunk.dart';
+import '../../services/audio_recorder_service.dart';
 
 class HomeScreen extends StatefulWidget {
   final String userName;
@@ -41,33 +42,11 @@ class _HomeScreenState extends State<HomeScreen>
 
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
+  late final AudioRecorderService _recorderService;
 
   bool _isConversationActive = false;
   bool _demoFinished = false;
   bool _isRunning = false;
-
-  // ======================================================
-  // 4 МОКОВАНІ СИТУАЦІЇ
-  // ======================================================
-
-  final List<Map<String, String>> _mockData = const [
-    {
-      'user': 'Еее... I went to... забула, як буде магазин.',
-      'ai': 'Краще сказати: “store” або “shop”.',
-    },
-    {
-      'user': 'She go to university every day.',
-      'ai': 'Правильно: “She goes to university every day”.',
-    },
-    {
-      'user': 'I was... um... I don’t know how to continue.',
-      'ai': 'Можеш сказати: “I was really tired yesterday”.',
-    },
-    {
-      'user': 'Не знаю, як правильно вимовити “comfortable”.',
-      'ai': 'Вимовляй приблизно: “камф-те-бл”.',
-    },
-  ];
 
   // ======================================================
   // ІНІЦІАЛІЗАЦІЯ
@@ -91,6 +70,49 @@ class _HomeScreenState extends State<HomeScreen>
         curve: Curves.easeInOut,
       ),
     );
+
+    _recorderService = AudioRecorderService(
+      onSpeechStateChanged: _onSpeechStateChanged,
+      onChunkReady: _handleNewChunk,
+      onError: _showErrorSnackBar,
+    );
+  }
+
+  void _onSpeechStateChanged(bool isSpeaking) {
+    if (!mounted || !_isConversationActive) return;
+
+    setState(() {
+      _currentState = isSpeaking
+          ? ConversationState.speaking
+          : ConversationState.listening;
+    });
+
+    if (isSpeaking) {
+      _pulseController.repeat(reverse: true);
+    } else {
+      _pulseController.stop();
+    }
+  }
+
+  Future<void> _handleNewChunk(AudioChunk chunk) async {
+    debugPrint(
+      '[AudioChunk] session=${chunk.sessionId}, '
+      'chunk_id=${chunk.chunkId}, '
+      'duration=${chunk.duration.inMilliseconds}ms, '
+      'path=${chunk.filePath}',
+    );
+    // Тут у наступному спринті додамо відправку chunk на FastAPI
+    // та виклик _addMessage(...) з текстом розпізнавання й відповіддю ШІ
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.redAccent,
+      ),
+    );
   }
 
   // ======================================================
@@ -100,78 +122,22 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _startConversation() async {
     if (_isRunning) return;
 
+    final tempSessionId = 'local_${DateTime.now().millisecondsSinceEpoch}';
+    final started = await _recorderService.startSession(
+      sessionId: tempSessionId,
+    );
+
+    if (!started || !mounted) return;
+
     setState(() {
       _isConversationActive = true;
       _demoFinished = false;
       _isRunning = true;
-      _currentState = ConversationState.speaking;
+      _currentState = ConversationState.listening;
       _messages.clear();
     });
-
-    _pulseController.repeat(reverse: true);
-
-  
-    for (final scenario in _mockData) {
-      if (!mounted || !_isConversationActive) return;
-
-      // Користувач говорить.
-      setState(() {
-        _currentState = ConversationState.speaking;
-      });
-
-      _pulseController.repeat(reverse: true);
-
-      await Future.delayed(
-        const Duration(seconds: 2),
-      );
-
-      if (!mounted || !_isConversationActive) return;
-
-      // Показуємо проблемний момент.
-      _addMessage(
-        scenario['user']!,
-        true,
-      );
-
-      // ШІ думає над відповіддю.
-      setState(() {
-        _currentState = ConversationState.thinking;
-      });
-
-      _pulseController.stop();
-
-      await Future.delayed(
-        const Duration(milliseconds: 1200),
-      );
-
-      if (!mounted || !_isConversationActive) return;
-
-      // Відповідь ШІ.
-      _addMessage(
-        scenario['ai']!,
-        false,
-      );
-
-      setState(() {
-        _currentState = ConversationState.listening;
-      });
-
-      await Future.delayed(
-        const Duration(milliseconds: 1300),
-      );
-    }
-
-    if (!mounted || !_isConversationActive) return;
-
-    setState(() {
-      _currentState = ConversationState.listening;
-      _demoFinished = true;
-      _isRunning = false;
-    });
-
-    _pulseController.stop();
   }
-
+// ignore: unused_element
   void _addMessage(String text, bool isUser) {
     if (!mounted) return;
 
@@ -195,19 +161,22 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
+  Future<void> _endConversation() async {
+    if (!_isRunning) return;
+    _isRunning = false;
 
-  void _endConversation() {
+    await _recorderService.stopSession();
     _pulseController.stop();
+
+    if (!mounted) return;
 
     setState(() {
       _isConversationActive = false;
-      _isRunning = false;
       _demoFinished = false;
       _currentState = ConversationState.listening;
       _messages.clear();
     });
   }
-
 
   String get _statusText {
     switch (_currentState) {
@@ -223,7 +192,6 @@ class _HomeScreenState extends State<HomeScreen>
             : 'Слухаю тебе...';
     }
   }
-
 
   Widget _buildMicrophone({
     required bool compact,
@@ -321,7 +289,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  
   Widget _buildMessage(_ConversationMessage message) {
     final isUser = message.isUser;
 
@@ -374,9 +341,9 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildConversationArea() {
     return Column(
       children: [
-        Row(
+        const Row(
           children: [
-            const Text(
+            Text(
               'Розмова',
 
               style: TextStyle(
@@ -384,24 +351,6 @@ class _HomeScreenState extends State<HomeScreen>
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
               ),
-            ),
-
-            const Spacer(),
-
-            TextButton(
-              onPressed: _endConversation,
-
-              style: TextButton.styleFrom(
-                foregroundColor: const Color.fromARGB(255, 64, 101, 129),
-
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                ),
-
-                minimumSize: const Size(0, 34),
-              ),
-
-              child: const Text('Завершити'),
             ),
           ],
         ),
@@ -445,8 +394,11 @@ class _HomeScreenState extends State<HomeScreen>
             bottom: 8,
           ),
 
-          child: _buildMicrophone(
-            compact: true,
+          child: GestureDetector(
+            onTap: _endConversation,
+            child: _buildMicrophone(
+              compact: true,
+            ),
           ),
         ),
       ],
@@ -561,6 +513,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _recorderService.dispose();
     _pulseController.dispose();
     _scrollController.dispose();
 
