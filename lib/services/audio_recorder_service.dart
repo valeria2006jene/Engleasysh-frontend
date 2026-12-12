@@ -6,7 +6,7 @@ import 'package:record/record.dart';
 import '../models/audio_chunk.dart';
 
 class AudioRecorderService {
-  final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder? _recorder;
 
   // Параметри нарізки
   static const double _speechDbThreshold = -38.0; // Поріг гучності мовлення (dBFS)
@@ -50,8 +50,13 @@ class AudioRecorderService {
   /// Перевірка дозволу та старт голосової сесії
   Future<bool> startSession({required String sessionId}) async {
     try {
-      final hasPermission = await _recorder.hasPermission();
+      await _cleanupRecorder();
+      final recorder = AudioRecorder();
+      _recorder = recorder;
+
+      final hasPermission = await recorder.hasPermission();
       if (!hasPermission) {
+        await _cleanupRecorder();
         onError?.call('Немає доступу до мікрофона. Надайте дозвіл у налаштуваннях.');
         return false;
       }
@@ -64,6 +69,8 @@ class AudioRecorderService {
       _startMonitoring();
       return true;
     } catch (e) {
+      _isSessionActive = false;
+      await _cleanupRecorder();
       onError?.call('Помилка ініціалізації запису: $e');
       return false;
     }
@@ -71,7 +78,8 @@ class AudioRecorderService {
 
   /// Запуск запису окремого .wav-чанка
   Future<void> _startNewChunk() async {
-    if (!_isSessionActive) return;
+    final recorder = _recorder;
+    if (!_isSessionActive || recorder == null) return;
 
     _chunkCounter++;
     _chunkStartTime = DateTime.now();
@@ -79,14 +87,17 @@ class AudioRecorderService {
     _hasDetectedSpeechInChunk = false;
 
     final filePath = await _buildChunkPath(_currentSessionId!, _chunkCounter);
-    await _recorder.start(_wavConfig, path: filePath);
+    await recorder.start(_wavConfig, path: filePath);
     _isChunkRecording = true;
   }
 
   /// Відстеження рівня гучності (пауз) і тривалості чанка
   void _startMonitoring() {
+    final recorder = _recorder;
+    if (recorder == null) return;
+
     _amplitudeSub?.cancel();
-    _amplitudeSub = _recorder
+    _amplitudeSub = recorder
         .onAmplitudeChanged(const Duration(milliseconds: 150))
         .listen((amp) {
       if (!_isSessionActive || !_isChunkRecording || _isRotatingChunk) return;
@@ -136,11 +147,12 @@ class AudioRecorderService {
 
   /// Зупинка поточного чанка, валідація і запуск наступного
   Future<void> _rotateChunk({required bool discardIfSilent}) async {
-    if (_isRotatingChunk || !_isChunkRecording) return;
+    final recorder = _recorder;
+    if (_isRotatingChunk || !_isChunkRecording || recorder == null) return;
     _isRotatingChunk = true;
 
     try {
-      final path = await _recorder.stop();
+      final path = await recorder.stop();
       _isChunkRecording = false;
 
       final duration = _chunkStartTime != null
@@ -180,10 +192,12 @@ class AudioRecorderService {
 
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
     onSpeechStateChanged?.call(false);
 
-    if (_isChunkRecording) {
-      final path = await _recorder.stop();
+    final recorder = _recorder;
+    if (recorder != null && _isChunkRecording) {
+      final path = await recorder.stop();
       _isChunkRecording = false;
 
       final duration = _chunkStartTime != null
@@ -204,6 +218,23 @@ class AudioRecorderService {
       } else if (path != null) {
         await _deleteLocalFile(path);
       }
+    }
+
+    await _cleanupRecorder();
+  }
+
+  Future<void> _cleanupRecorder() async {
+    _chunkMonitorTimer?.cancel();
+    await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
+    _isChunkRecording = false;
+
+    final recorder = _recorder;
+    _recorder = null;
+    if (recorder != null) {
+      try {
+        await recorder.dispose();
+      } catch (_) {}
     }
   }
 
@@ -231,8 +262,6 @@ class AudioRecorderService {
 
   Future<void> dispose() async {
     _isSessionActive = false;
-    _chunkMonitorTimer?.cancel();
-    await _amplitudeSub?.cancel();
-    await _recorder.dispose();
+    await _cleanupRecorder();
   }
 }
