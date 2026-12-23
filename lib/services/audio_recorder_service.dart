@@ -29,6 +29,7 @@ class AudioRecorderService {
   bool _isSessionActive = false;
   bool _isChunkRecording = false;
   bool _isRotatingChunk = false;
+  Completer<void>? _rotationCompleter;
 
   DateTime? _chunkStartTime;
   DateTime? _lastSpeechTime;
@@ -150,6 +151,7 @@ class AudioRecorderService {
     final recorder = _recorder;
     if (_isRotatingChunk || !_isChunkRecording || recorder == null) return;
     _isRotatingChunk = true;
+    _rotationCompleter = Completer<void>();
 
     try {
       final path = await recorder.stop();
@@ -179,9 +181,21 @@ class AudioRecorderService {
         await _startNewChunk();
       }
     } catch (e) {
-      onError?.call('Помилка нарізки аудіофрагмента: $e');
+      onError?.call('Помилка нарізки/надсилання аудіофрагмента: $e');
+      // Якщо мережеве надсилання не вдалося, продовжуємо запис у новий файл.
+      if (_isSessionActive && !_isChunkRecording) {
+        try {
+          await _startNewChunk();
+        } catch (restartError) {
+          onError?.call('Не вдалося відновити запис: $restartError');
+        }
+      }
     } finally {
       _isRotatingChunk = false;
+      if (!(_rotationCompleter?.isCompleted ?? true)) {
+        _rotationCompleter!.complete();
+      }
+      _rotationCompleter = null;
     }
   }
 
@@ -195,32 +209,40 @@ class AudioRecorderService {
     _amplitudeSub = null;
     onSpeechStateChanged?.call(false);
 
-    final recorder = _recorder;
-    if (recorder != null && _isChunkRecording) {
-      final path = await recorder.stop();
-      _isChunkRecording = false;
-
-      final duration = _chunkStartTime != null
-          ? DateTime.now().difference(_chunkStartTime!)
-          : Duration.zero;
-
-      if (path != null &&
-          path.isNotEmpty &&
-          _hasDetectedSpeechInChunk &&
-          duration >= _minSpeechDuration) {
-        final finalChunk = AudioChunk(
-          sessionId: _currentSessionId!,
-          chunkId: _chunkCounter,
-          filePath: path,
-          duration: duration,
-        );
-        await onChunkReady?.call(finalChunk);
-      } else if (path != null) {
-        await _deleteLocalFile(path);
-      }
+    // Якщо ротація чанка вже почалась, дочікуємося завершення його upload callback.
+    if (_isRotatingChunk) {
+      await _rotationCompleter?.future;
     }
 
-    await _cleanupRecorder();
+    try {
+      final recorder = _recorder;
+      if (recorder != null && _isChunkRecording) {
+        final path = await recorder.stop();
+        _isChunkRecording = false;
+
+        final duration = _chunkStartTime != null
+            ? DateTime.now().difference(_chunkStartTime!)
+            : Duration.zero;
+
+        if (path != null &&
+            path.isNotEmpty &&
+            _hasDetectedSpeechInChunk &&
+            duration >= _minSpeechDuration) {
+          final finalChunk = AudioChunk(
+            sessionId: _currentSessionId!,
+            chunkId: _chunkCounter,
+            filePath: path,
+            duration: duration,
+          );
+          await onChunkReady?.call(finalChunk);
+        } else if (path != null) {
+          await _deleteLocalFile(path);
+        }
+      }
+    } finally {
+      // Не залишаємо мікрофон/таймер активними, навіть якщо завантаження чанка впало.
+      await _cleanupRecorder();
+    }
   }
 
   Future<void> _cleanupRecorder() async {

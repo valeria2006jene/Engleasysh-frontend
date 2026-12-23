@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../core/widgets.dart';
 import '../../models/audio_chunk.dart';
 import '../../services/audio_recorder_service.dart';
+import '../../services/sessions_api.dart';
 
 class HomeScreen extends StatefulWidget {
   final String userName;
@@ -47,6 +49,10 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isConversationActive = false;
   bool _demoFinished = false;
   bool _isRunning = false;
+  String? _sessionId;
+  bool _isUploadingChunk = false;
+  bool _isFinishing = false;
+  final List<AudioChunk> _failedChunks = [];
 
   // ======================================================
   // ІНІЦІАЛІЗАЦІЯ
@@ -95,14 +101,57 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _handleNewChunk(AudioChunk chunk) async {
-    debugPrint(
-      '[AudioChunk] session=${chunk.sessionId}, '
-      'chunk_id=${chunk.chunkId}, '
-      'duration=${chunk.duration.inMilliseconds}ms, '
-      'path=${chunk.filePath}',
-    );
-    // Тут у наступному спринті додамо відправку chunk на FastAPI
-    // та виклик _addMessage(...) з текстом розпізнавання й відповіддю ШІ
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+
+    if (mounted) {
+      _currentState = ConversationState.thinking;
+      setState(() => _isUploadingChunk = true);
+    }
+    var uploadSucceeded = false;
+    try {
+      final result = await SessionsApi.uploadAudioChunk(
+        sessionId: sessionId,
+        filePath: chunk.filePath,
+      );
+      uploadSucceeded = true;
+      _failedChunks.removeWhere((item) => item.filePath == chunk.filePath);
+      final transcript = (result['transcript'] ?? '').toString().trim();
+      final feedback = (result['feedback'] ?? '').toString().trim();
+      if (transcript.isNotEmpty) _addMessage(transcript, true);
+      if (feedback.isNotEmpty) _addMessage(feedback, false);
+      final newWords = result['new_words'];
+      if (newWords is List && newWords.isNotEmpty) {
+        debugPrint('Додано нових слів до словника: ${newWords.length}');
+      }
+      if (result['end_session'] == true) {
+        // Даємо recorder завершити поточну ротацію чанка перед stopSession.
+        Future<void>.delayed(const Duration(milliseconds: 200), () {
+          if (mounted && _isRunning) _endConversation();
+        });
+      }
+    } catch (e) {
+      if (!_failedChunks.any((item) => item.filePath == chunk.filePath)) {
+        _failedChunks.add(chunk);
+      }
+      _showErrorSnackBar('Не вдалося надіслати аудіофрагмент. Спробую повторити перед завершенням сесії.');
+      debugPrint('Chunk upload failed: $e');
+    } finally {
+      if (uploadSucceeded) {
+        try {
+          final file = File(chunk.filePath);
+          if (await file.exists()) await file.delete();
+        } catch (_) {
+          // Тимчасовий файл не впливає на завершення голосової сесії.
+        }
+      }
+      if (mounted) {
+        setState(() => _isUploadingChunk = false);
+        if (_isConversationActive) {
+          _currentState = ConversationState.listening;
+        }
+      }
+    }
   }
 
   void _showErrorSnackBar(String message) {
@@ -121,21 +170,38 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _startConversation() async {
     if (_isRunning) return;
+    try {
+      final session = await SessionsApi.createSession();
+      final serverSessionId = session['id']?.toString();
+      if (serverSessionId == null || serverSessionId.isEmpty) {
+        throw Exception('Сервер не повернув ID голосової сесії.');
+      }
 
-    final tempSessionId = 'local_${DateTime.now().millisecondsSinceEpoch}';
-    final started = await _recorderService.startSession(
-      sessionId: tempSessionId,
-    );
+      final started = await _recorderService.startSession(
+        sessionId: serverSessionId,
+      );
+      if (!started) {
+        // Не залишаємо порожню активну сесію, якщо користувач не надав доступ до мікрофона.
+        await SessionsApi.finishSession(serverSessionId);
+        return;
+      }
+      if (!mounted) {
+        await _recorderService.stopSession();
+        await SessionsApi.finishSession(serverSessionId);
+        return;
+      }
 
-    if (!started || !mounted) return;
-
-    setState(() {
-      _isConversationActive = true;
-      _demoFinished = false;
-      _isRunning = true;
-      _currentState = ConversationState.listening;
-      _messages.clear();
-    });
+      setState(() {
+        _sessionId = serverSessionId;
+        _isConversationActive = true;
+        _demoFinished = false;
+        _isRunning = true;
+        _currentState = ConversationState.listening;
+        _messages.clear();
+      });
+    } catch (e) {
+      _showErrorSnackBar('Не вдалося розпочати сесію: $e');
+    }
   }
 // ignore: unused_element
   void _addMessage(String text, bool isUser) {
@@ -162,23 +228,145 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _endConversation() async {
-    if (!_isRunning) return;
+    if (!_isRunning || _isFinishing) return;
     _isRunning = false;
+    setState(() => _isFinishing = true);
+    final sessionId = _sessionId;
 
-    await _recorderService.stopSession();
-    _pulseController.stop();
+    try {
+      // stopSession чекає на відправлення останнього аудіофрагмента.
+      await _recorderService.stopSession();
+      _pulseController.stop();
+      if (sessionId == null) throw Exception('Не знайдено ID сесії.');
 
-    if (!mounted) return;
+      // Повторно надсилаємо чанки, які не вдалося передати під час запису.
+      for (final failedChunk in List<AudioChunk>.from(_failedChunks)) {
+        await _handleNewChunk(failedChunk);
+      }
+      if (_failedChunks.isNotEmpty) {
+        throw Exception('Не вдалося передати ${_failedChunks.length} аудіофрагмент(и). Перевір інтернет і повтори завершення.');
+      }
 
-    setState(() {
-      _isConversationActive = false;
-      _demoFinished = false;
-      _currentState = ConversationState.listening;
-      _messages.clear();
-    });
+      final finished = await SessionsApi.finishSession(sessionId);
+      final report = finished['report'];
+      if (!mounted) return;
+
+      setState(() {
+        _isConversationActive = false;
+        _demoFinished = false;
+        _currentState = ConversationState.listening;
+        _sessionId = null;
+        _failedChunks.clear();
+      });
+      if (report is Map<String, dynamic>) {
+        await _showSessionReport(report);
+      } else {
+        _showErrorSnackBar(
+          (finished['report_note'] ?? 'Сесію завершено, але звіт недоступний.')
+              .toString(),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        // Залишаємо екран активним: повторне натискання кнопки завершення
+        // повторить передачу чанків або запит /finish.
+        setState(() {
+          _isConversationActive = true;
+          _isRunning = true;
+          _currentState = ConversationState.listening;
+        });
+        _showErrorSnackBar('Не вдалося завершити сесію: $e. Натисни кнопку завершення ще раз після перевірки з’єднання.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isFinishing = false);
+      }
+    }
+  }
+
+  Future<void> _showSessionReport(Map<String, dynamic> report) async {
+    final metrics = report['metrics'] is Map
+        ? Map<String, dynamic>.from(report['metrics'] as Map)
+        : <String, dynamic>{};
+    final breakdown = report['breakdown'] is Map
+        ? Map<String, dynamic>.from(report['breakdown'] as Map)
+        : <String, dynamic>{};
+    String metric(String key) => (metrics[key] ?? '—').toString();
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          report['cefr_level'] == null
+              ? 'Сесію завершено'
+              : 'Результат: ${report['cefr_level']}',
+          style: const TextStyle(color: fontColor, fontWeight: FontWeight.bold),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (report['overall_score'] != null)
+                Text('Загальна оцінка: ${report['overall_score']} / 100'),
+              const SizedBox(height: 8),
+              Text('Тривалість: ${metric('duration_seconds')} с'),
+              Text('Слів: ${metric('total_words')}'),
+              Text('Англійських слів: ${metric('english_words')}'),
+              Text('Частка англійської: ${metric('english_ratio')}%'),
+              Text('Реплік: ${metric('turn_count')}'),
+              Text('Унікальних англійських слів: ${metric('unique_english_words')}'),
+              Text('Нових слів у словнику: ${metric('new_words')}'),
+              if (report['confidence_score'] != null)
+                Text('Впевненість ШІ: ${(100 * (report['confidence_score'] as num)).toStringAsFixed(0)}%'),
+              const Divider(height: 20),
+              for (final entry in breakdown.entries)
+                if (entry.value is Map) ...[
+                  Text(
+                    '${entry.key}: ${(entry.value as Map)['score'] ?? '—'} / 100',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  Text((entry.value as Map)['feedback']?.toString() ?? ''),
+                  const SizedBox(height: 8),
+                ],
+              if (report['key_mistakes'] is List &&
+                  (report['key_mistakes'] as List).isNotEmpty) ...[
+                const Text('Типові помилки',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                for (final mistake in report['key_mistakes'] as List)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('• ${mistake.toString()}'),
+                  ),
+                const SizedBox(height: 8),
+              ],
+              if (report['recommendation'] != null) ...[
+                const Text('Рекомендація',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                Text(report['recommendation'].toString()),
+              ],
+              if (report['note'] != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(report['note'].toString()),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Закрити'),
+          ),
+        ],
+      ),
+    );
   }
 
   String get _statusText {
+    if (_isFinishing) {
+      return 'Завершую сесію та формую звіт...';
+    }
     switch (_currentState) {
       case ConversationState.speaking:
         return 'Ти говориш...';
@@ -187,9 +375,9 @@ class _HomeScreenState extends State<HomeScreen>
         return 'Думаю над відповіддю...';
 
       case ConversationState.listening:
-        return _demoFinished
-            ? 'Демо завершено'
-            : 'Слухаю тебе...';
+        return _isUploadingChunk
+            ? 'Обробляю фрагмент...'
+            : (_demoFinished ? 'Демо завершено' : 'Слухаю тебе...');
     }
   }
 
@@ -224,11 +412,22 @@ class _HomeScreenState extends State<HomeScreen>
               shape: BoxShape.circle,
             ),
 
-            child: Icon(
-              Icons.mic_none_rounded,
-              color: Colors.white,
-              size: compact ? 38 : 70,
-            ),
+            child: compact && _isFinishing
+                ? const Center(
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 3,
+                      ),
+                    ),
+                  )
+                : Icon(
+                    Icons.mic_none_rounded,
+                    color: Colors.white,
+                    size: compact ? 38 : 70,
+                  ),
           ),
         ),
 
@@ -240,7 +439,7 @@ class _HomeScreenState extends State<HomeScreen>
 
             child: Row(
               key: ValueKey(
-                _currentState.name + _demoFinished.toString(),
+                '${_currentState.name}_${_demoFinished}_$_isFinishing',
               ),
 
               mainAxisSize: MainAxisSize.min,
@@ -395,7 +594,7 @@ class _HomeScreenState extends State<HomeScreen>
           ),
 
           child: GestureDetector(
-            onTap: _endConversation,
+            onTap: _isFinishing ? null : _endConversation,
             child: _buildMicrophone(
               compact: true,
             ),
