@@ -52,6 +52,7 @@ class _HomeScreenState extends State<HomeScreen>
   String? _sessionId;
   bool _isUploadingChunk = false;
   bool _isFinishing = false;
+  bool _isPaused = false;
   final List<AudioChunk> _failedChunks = [];
 
   // ======================================================
@@ -196,6 +197,7 @@ class _HomeScreenState extends State<HomeScreen>
         _isConversationActive = true;
         _demoFinished = false;
         _isRunning = true;
+        _isPaused = false;
         _currentState = ConversationState.listening;
         _messages.clear();
       });
@@ -203,7 +205,28 @@ class _HomeScreenState extends State<HomeScreen>
       _showErrorSnackBar('Не вдалося розпочати сесію: $e');
     }
   }
-// ignore: unused_element
+
+  Future<void> _togglePause() async {
+    if (!_isRunning || _isFinishing) return;
+    if (_isPaused) {
+      await _recorderService.resumeSession();
+      if (!mounted) return;
+      setState(() {
+        _isPaused = false;
+        _currentState = ConversationState.listening;
+      });
+    } else {
+      await _recorderService.pauseSession();
+      _pulseController.stop();
+      if (!mounted) return;
+      setState(() {
+        _isPaused = true;
+        _currentState = ConversationState.listening;
+      });
+    }
+  }
+
+  // ignore: unused_element
   void _addMessage(String text, bool isUser) {
     if (!mounted) return;
 
@@ -254,6 +277,7 @@ class _HomeScreenState extends State<HomeScreen>
       setState(() {
         _isConversationActive = false;
         _demoFinished = false;
+        _isPaused = false;
         _currentState = ConversationState.listening;
         _sessionId = null;
         _failedChunks.clear();
@@ -367,6 +391,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (_isFinishing) {
       return 'Завершую сесію та формую звіт...';
     }
+    if (_isPaused) {
+      return 'На паузі';
+    }
     switch (_currentState) {
       case ConversationState.speaking:
         return 'Ти говориш...';
@@ -395,40 +422,55 @@ class _HomeScreenState extends State<HomeScreen>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ScaleTransition(
-          scale: isSpeaking
-              ? _pulseAnimation
-              : const AlwaysStoppedAnimation<double>(1),
+        AnimatedBuilder(
+          animation: _pulseAnimation,
+          builder: (context, child) {
+            final pulse =
+                isSpeaking ? (_pulseAnimation.value - 1.0) / 0.13 : 0.0;
+            final glowColor = compact && isSpeaking
+                ? Colors.redAccent
+                : const Color(0xFF466B88);
 
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 250),
-            width: size,
-            height: size,
-
-            decoration: BoxDecoration(
-              color: compact && isSpeaking
-                  ? Colors.redAccent
-                  : Colors.black,
-              shape: BoxShape.circle,
-            ),
-
-            child: compact && _isFinishing
-                ? const Center(
-                    child: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 3,
-                      ),
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: compact && isSpeaking
+                    ? Colors.redAccent
+                    : Colors.black,
+                shape: BoxShape.circle,
+                boxShadow: compact && !_isFinishing && !_isPaused
+                    ? [
+                        BoxShadow(
+                          color: glowColor.withValues(
+                            alpha: isSpeaking ? 0.35 + 0.25 * pulse : 0.22,
+                          ),
+                          blurRadius: isSpeaking ? 18 + 20 * pulse : 14,
+                          spreadRadius: isSpeaking ? 6 + 14 * pulse : 2,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: child,
+            );
+          },
+          child: compact && _isFinishing
+              ? const Center(
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 3,
                     ),
-                  )
-                : Icon(
-                    Icons.mic_none_rounded,
-                    color: Colors.white,
-                    size: compact ? 38 : 70,
                   ),
-          ),
+                )
+              : Icon(
+                  Icons.mic_none_rounded,
+                  color: Colors.white,
+                  size: compact ? 38 : 70,
+                ),
         ),
 
         if (compact) ...[
@@ -439,7 +481,7 @@ class _HomeScreenState extends State<HomeScreen>
 
             child: Row(
               key: ValueKey(
-                '${_currentState.name}_${_demoFinished}_$_isFinishing',
+                '${_currentState.name}_${_demoFinished}_${_isFinishing}_$_isPaused',
               ),
 
               mainAxisSize: MainAxisSize.min,
@@ -593,11 +635,46 @@ class _HomeScreenState extends State<HomeScreen>
             bottom: 8,
           ),
 
-          child: GestureDetector(
-            onTap: _isFinishing ? null : _endConversation,
-            child: _buildMicrophone(
-              compact: true,
-            ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              GestureDetector(
+                onTap: _isFinishing ? null : _endConversation,
+                child: _buildMicrophone(
+                  compact: true,
+                ),
+              ),
+              const SizedBox(width: 20),
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: GestureDetector(
+                  onTap: _isFinishing ? null : _togglePause,
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.08),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      _isPaused
+                          ? Icons.play_arrow_rounded
+                          : Icons.pause_rounded,
+                      color: fontColor,
+                      size: 28,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ],

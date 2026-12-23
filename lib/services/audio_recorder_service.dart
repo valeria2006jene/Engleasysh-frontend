@@ -27,6 +27,7 @@ class AudioRecorderService {
   String? _currentSessionId;
   int _chunkCounter = 0;
   bool _isSessionActive = false;
+  bool _isPaused = false;
   bool _isChunkRecording = false;
   bool _isRotatingChunk = false;
   Completer<void>? _rotationCompleter;
@@ -47,6 +48,7 @@ class AudioRecorderService {
   });
 
   bool get isSessionActive => _isSessionActive;
+  bool get isPaused => _isPaused;
 
   /// Перевірка дозволу та старт голосової сесії
   Future<bool> startSession({required String sessionId}) async {
@@ -65,22 +67,81 @@ class AudioRecorderService {
       _currentSessionId = sessionId;
       _chunkCounter = 0;
       _isSessionActive = true;
+      _isPaused = false;
 
       await _startNewChunk();
       _startMonitoring();
       return true;
     } catch (e) {
       _isSessionActive = false;
+      _isPaused = false;
       await _cleanupRecorder();
       onError?.call('Помилка ініціалізації запису: $e');
       return false;
     }
   }
 
+  /// Поставити активну сесію на паузу
+  Future<void> pauseSession() async {
+    if (!_isSessionActive || _isPaused) return;
+    _isPaused = true;
+
+    _chunkMonitorTimer?.cancel();
+    await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
+    onSpeechStateChanged?.call(false);
+
+    if (_isRotatingChunk) {
+      await _rotationCompleter?.future;
+    }
+
+    final recorder = _recorder;
+    if (recorder != null && _isChunkRecording) {
+      try {
+        final path = await recorder.stop();
+        _isChunkRecording = false;
+
+        final duration = _chunkStartTime != null
+            ? DateTime.now().difference(_chunkStartTime!)
+            : Duration.zero;
+
+        if (path != null &&
+            path.isNotEmpty &&
+            _hasDetectedSpeechInChunk &&
+            duration >= _minSpeechDuration) {
+          final chunk = AudioChunk(
+            sessionId: _currentSessionId!,
+            chunkId: _chunkCounter,
+            filePath: path,
+            duration: duration,
+          );
+          await onChunkReady?.call(chunk);
+        } else if (path != null) {
+          await _deleteLocalFile(path);
+        }
+      } catch (e) {
+        onError?.call('Помилка під час паузи запису: $e');
+      }
+    }
+  }
+
+  /// Продовжити запис у тій самій сесії після паузи
+  Future<void> resumeSession() async {
+    if (!_isSessionActive || !_isPaused) return;
+    _isPaused = false;
+    try {
+      await _startNewChunk();
+      _startMonitoring();
+    } catch (e) {
+      _isPaused = true;
+      onError?.call('Не вдалося відновити запис: $e');
+    }
+  }
+
   /// Запуск запису окремого .wav-чанка
   Future<void> _startNewChunk() async {
     final recorder = _recorder;
-    if (!_isSessionActive || recorder == null) return;
+    if (!_isSessionActive || _isPaused || recorder == null) return;
 
     _chunkCounter++;
     _chunkStartTime = DateTime.now();
@@ -101,7 +162,7 @@ class AudioRecorderService {
     _amplitudeSub = recorder
         .onAmplitudeChanged(const Duration(milliseconds: 150))
         .listen((amp) {
-      if (!_isSessionActive || !_isChunkRecording || _isRotatingChunk) return;
+      if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
 
       final now = DateTime.now();
       final isSpeakingNow = amp.current > _speechDbThreshold;
@@ -124,7 +185,7 @@ class AudioRecorderService {
 
   /// Перевірка умов нарізки (пауза 2с або ліміт 30с)
   Future<void> _checkChunkBoundaries() async {
-    if (!_isSessionActive || !_isChunkRecording || _isRotatingChunk) return;
+    if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
     if (_chunkStartTime == null) return;
 
     final now = DateTime.now();
@@ -177,13 +238,13 @@ class AudioRecorderService {
         }
       }
 
-      if (_isSessionActive) {
+      if (_isSessionActive && !_isPaused) {
         await _startNewChunk();
       }
     } catch (e) {
       onError?.call('Помилка нарізки/надсилання аудіофрагмента: $e');
       // Якщо мережеве надсилання не вдалося, продовжуємо запис у новий файл.
-      if (_isSessionActive && !_isChunkRecording) {
+      if (_isSessionActive && !_isPaused && !_isChunkRecording) {
         try {
           await _startNewChunk();
         } catch (restartError) {
@@ -203,6 +264,7 @@ class AudioRecorderService {
   Future<void> stopSession() async {
     if (!_isSessionActive) return;
     _isSessionActive = false;
+    _isPaused = false;
 
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
@@ -250,6 +312,7 @@ class AudioRecorderService {
     await _amplitudeSub?.cancel();
     _amplitudeSub = null;
     _isChunkRecording = false;
+    _isPaused = false;
 
     final recorder = _recorder;
     _recorder = null;
@@ -284,6 +347,7 @@ class AudioRecorderService {
 
   Future<void> dispose() async {
     _isSessionActive = false;
+    _isPaused = false;
     await _cleanupRecorder();
   }
 }
