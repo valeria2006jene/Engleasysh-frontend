@@ -54,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isUploadingChunk = false;
   bool _isFinishing = false;
   bool _isPaused = false;
+  double _voiceLevel = 0.0;
   final List<AudioChunk> _failedChunks = [];
 
   // ======================================================
@@ -81,6 +82,12 @@ class _HomeScreenState extends State<HomeScreen>
 
     _recorderService = AudioRecorderService(
       onSpeechStateChanged: _onSpeechStateChanged,
+      onAmplitudeChanged: (level) {
+        if (!mounted || !_isConversationActive || _isPaused) return;
+        if ((level - _voiceLevel).abs() > 0.04 || level == 0.0) {
+          setState(() => _voiceLevel = level);
+        }
+      },
       onChunkReady: _handleNewChunk,
       onError: _showErrorSnackBar,
     );
@@ -93,6 +100,7 @@ class _HomeScreenState extends State<HomeScreen>
       _currentState = isSpeaking
           ? ConversationState.speaking
           : ConversationState.listening;
+      if (!isSpeaking) _voiceLevel = 0.0;
     });
 
     if (isSpeaking) {
@@ -172,7 +180,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _startConversation() async {
     if (_isRunning || _isStarting) return;
-    setState(() => _isStarting = true);
+    setState(() {
+      _isStarting = true;
+      _demoFinished = false;
+    });
     try {
       final session = await SessionsApi.createSession();
       final serverSessionId = session['id']?.toString();
@@ -200,6 +211,7 @@ class _HomeScreenState extends State<HomeScreen>
         _demoFinished = false;
         _isRunning = true;
         _isPaused = false;
+        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
         _messages.clear();
       });
@@ -219,6 +231,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       setState(() {
         _isPaused = false;
+        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
       });
     } else {
@@ -227,6 +240,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       setState(() {
         _isPaused = true;
+        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
       });
     }
@@ -281,9 +295,10 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
 
       setState(() {
-        _isConversationActive = false;
-        _demoFinished = false;
+        _isConversationActive = true;
+        _demoFinished = true;
         _isPaused = false;
+        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
         _sessionId = null;
         _failedChunks.clear();
@@ -394,6 +409,9 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   String get _statusText {
+    if (_isStarting) {
+      return 'Запускаю сесію...';
+    }
     if (_isFinishing) {
       return 'Завершую сесію та формую звіт...';
     }
@@ -410,69 +428,95 @@ class _HomeScreenState extends State<HomeScreen>
       case ConversationState.listening:
         return _isUploadingChunk
             ? 'Обробляю фрагмент...'
-            : (_demoFinished ? 'Демо завершено' : 'Слухаю тебе...');
+            : (_demoFinished ? 'Натисни , щоб почати знову' : 'Слухаю тебе...');
     }
   }
 
   Widget _buildMicrophone({
     required bool compact,
   }) {
-    final isSpeaking = _currentState == ConversationState.speaking;
+    final isSpeaking = _currentState == ConversationState.speaking && !_demoFinished;
     final size = compact ? 76.0 : 140.0;
-    final showLoader = (compact && _isFinishing) || (!compact && _isStarting);
+    final showLoader = _isStarting || (compact && _isFinishing);
+    final targetLevel = (compact && isSpeaking && !_isPaused && !_isFinishing)
+        ? _voiceLevel
+        : 0.0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        AnimatedBuilder(
-          animation: _pulseAnimation,
-          builder: (context, child) {
-            final pulse =
-                isSpeaking ? (_pulseAnimation.value - 1.0) / 0.13 : 0.0;
-            final glowColor = compact && isSpeaking
-                ? Colors.redAccent
-                : const Color(0xFF466B88);
-
-            return Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                color: compact && isSpeaking
-                    ? Colors.redAccent
-                    : Colors.black,
-                shape: BoxShape.circle,
-                boxShadow: compact && !_isFinishing && !_isPaused
-                    ? [
-                        BoxShadow(
-                          color: glowColor.withValues(
-                            alpha: isSpeaking ? 0.45 + 0.35 * pulse : 0.25,
-                          ),
-                          blurRadius: isSpeaking ? 24 + 28 * pulse : 16,
-                          spreadRadius: isSpeaking ? 8 + 16 * pulse : 2,
-                        ),
-                      ]
-                    : null,
-              ),
-              child: child,
-            );
-          },
-          child: showLoader
-              ? Center(
-                  child: SizedBox(
-                    width: compact ? 28 : 42,
-                    height: compact ? 28 : 42,
-                    child: const CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 3,
-                    ),
-                  ),
-                )
-              : Icon(
-                  Icons.mic_none_rounded,
+        if (compact && _isFinishing)
+          Container(
+            width: size,
+            height: size,
+            decoration: const BoxDecoration(
+              color: Colors.black,
+              shape: BoxShape.circle,
+            ),
+            child: const Center(
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(
                   color: Colors.white,
-                  size: compact ? 38 : 70,
+                  strokeWidth: 3,
                 ),
-        ),
+              ),
+            ),
+          )
+        else
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0.0, end: targetLevel),
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+            builder: (context, level, child) {
+              final glowColor = compact && isSpeaking
+                  ? Colors.redAccent
+                  : const Color(0xFF466B88);
+
+              return Transform.scale(
+                scale: compact && isSpeaking ? 1.0 + 0.14 * level : 1.0,
+                child: Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: compact && isSpeaking
+                        ? Colors.redAccent
+                        : Colors.black,
+                    shape: BoxShape.circle,
+                    boxShadow: compact && !_isFinishing && !_isPaused && !_demoFinished
+                        ? [
+                            BoxShadow(
+                              color: glowColor.withValues(
+                                alpha: isSpeaking ? 0.35 + 0.45 * level : 0.25,
+                              ),
+                              blurRadius: isSpeaking ? 18 + 34 * level : 16,
+                              spreadRadius: isSpeaking ? 4 + 20 * level : 2,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: child,
+                ),
+              );
+            },
+            child: showLoader
+                ? Center(
+                    child: SizedBox(
+                      width: compact ? 28 : 42,
+                      height: compact ? 28 : 42,
+                      child: const CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 3,
+                      ),
+                    ),
+                  )
+                : Icon(
+                    Icons.mic_none_rounded,
+                    color: Colors.white,
+                    size: compact ? 38 : 70,
+                  ),
+          ),
         if (!compact) ...[
           const SizedBox(height: 34),
           Text(
@@ -599,16 +643,19 @@ class _HomeScreenState extends State<HomeScreen>
                 width: double.infinity,
                 height: 76,
                 child: Stack(
+                  clipBehavior: Clip.none,
                   alignment: Alignment.center,
                   children: [
                     GestureDetector(
-                      onTap: _isFinishing ? null : _endConversation,
+                      onTap: _isFinishing
+                          ? null
+                          : (_demoFinished ? _startConversation : _endConversation),
                       child: _buildMicrophone(compact: true),
                     ),
                     Positioned(
                       left: MediaQuery.of(context).size.width / 2 + 28,
                       child: GestureDetector(
-                        onTap: _isFinishing ? null : _togglePause,
+                        onTap: (_isFinishing || _demoFinished) ? null : _togglePause,
                         child: Container(
                           width: 48,
                           height: 48,
@@ -637,35 +684,29 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
               const SizedBox(height: 10),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                child: Row(
-                  key: ValueKey(
-                    '${_currentState.name}_${_demoFinished}_${_isFinishing}_$_isPaused',
-                  ),
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_currentState == ConversationState.thinking) ...[
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: fontColor,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Text(
-                      _statusText,
-                      style: const TextStyle(
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_currentState == ConversationState.thinking) ...[
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
                         color: fontColor,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
                       ),
                     ),
+                    const SizedBox(width: 8),
                   ],
-                ),
+                  Text(
+                    _statusText,
+                    style: const TextStyle(
+                      color: fontColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

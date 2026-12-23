@@ -9,10 +9,10 @@ class AudioRecorderService {
   AudioRecorder? _recorder;
 
   // Параметри нарізки
-  static const double _speechDbThreshold = -38.0; // Поріг гучності мовлення (dBFS)
-  static const Duration _silenceCutoff = Duration(seconds: 2); // Пауза для закриття чанка
+  static const double _speechDbThreshold = -28.0; // Поріг гучності мовлення (dBFS)
+  static const Duration _silenceCutoff = Duration(seconds: 4); // Пауза для закриття чанка
   static const Duration _maxChunkDuration = Duration(seconds: 30); // Макс. довжина чанка
-  static const Duration _minSpeechDuration = Duration(milliseconds: 600); // Ігнор короткого шуму
+  static const Duration _minSpeechDuration = Duration(milliseconds: 1200); // Ігнор короткого шуму
 
   // Конфігурація запису: WAV, 16kHz, Mono
   static const RecordConfig _wavConfig = RecordConfig(
@@ -38,11 +38,13 @@ class AudioRecorderService {
 
   // Колбеки для UI та мережевого шару
   final void Function(bool isSpeaking)? onSpeechStateChanged;
+  final void Function(double level)? onAmplitudeChanged;
   final Future<void> Function(AudioChunk chunk)? onChunkReady;
   final void Function(String error)? onError;
 
   AudioRecorderService({
     this.onSpeechStateChanged,
+    this.onAmplitudeChanged,
     this.onChunkReady,
     this.onError,
   });
@@ -81,7 +83,7 @@ class AudioRecorderService {
     }
   }
 
-  /// Поставити активну сесію на паузу
+  /// Поставити активну сесію на паузу (без відправки "порожнього" чанка)
   Future<void> pauseSession() async {
     if (!_isSessionActive || _isPaused) return;
     _isPaused = true;
@@ -89,6 +91,7 @@ class AudioRecorderService {
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
     _amplitudeSub = null;
+    onAmplitudeChanged?.call(0.0);
     onSpeechStateChanged?.call(false);
 
     if (_isRotatingChunk) {
@@ -100,23 +103,7 @@ class AudioRecorderService {
       try {
         final path = await recorder.stop();
         _isChunkRecording = false;
-
-        final duration = _chunkStartTime != null
-            ? DateTime.now().difference(_chunkStartTime!)
-            : Duration.zero;
-
-        if (path != null &&
-            path.isNotEmpty &&
-            _hasDetectedSpeechInChunk &&
-            duration >= _minSpeechDuration) {
-          final chunk = AudioChunk(
-            sessionId: _currentSessionId!,
-            chunkId: _chunkCounter,
-            filePath: path,
-            duration: duration,
-          );
-          await onChunkReady?.call(chunk);
-        } else if (path != null) {
+        if (path != null && path.isNotEmpty) {
           await _deleteLocalFile(path);
         }
       } catch (e) {
@@ -128,8 +115,18 @@ class AudioRecorderService {
   /// Продовжити запис у тій самій сесії після паузи
   Future<void> resumeSession() async {
     if (!_isSessionActive || !_isPaused) return;
-    _isPaused = false;
     try {
+      final oldRecorder = _recorder;
+      _recorder = null;
+      if (oldRecorder != null) {
+        try {
+          await oldRecorder.dispose();
+        } catch (_) {}
+      }
+
+      _recorder = AudioRecorder();
+      _isPaused = false;
+
       await _startNewChunk();
       _startMonitoring();
     } catch (e) {
@@ -167,6 +164,9 @@ class AudioRecorderService {
       final now = DateTime.now();
       final isSpeakingNow = amp.current > _speechDbThreshold;
 
+      final normalized = ((amp.current + 55.0) / 40.0).clamp(0.0, 1.0);
+      onAmplitudeChanged?.call(isSpeakingNow ? normalized : 0.0);
+
       if (isSpeakingNow) {
         if (!_hasDetectedSpeechInChunk) {
           _hasDetectedSpeechInChunk = true;
@@ -183,7 +183,7 @@ class AudioRecorderService {
     );
   }
 
-  /// Перевірка умов нарізки (пауза 2с або ліміт 30с)
+  /// Перевірка умов нарізки (пауза 4с або ліміт 30с)
   Future<void> _checkChunkBoundaries() async {
     if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
     if (_chunkStartTime == null) return;
@@ -191,16 +191,15 @@ class AudioRecorderService {
     final now = DateTime.now();
     final chunkElapsed = now.difference(_chunkStartTime!);
 
-    // 1. Примусова нарізка, якщо людина говорить без пауз понад 30 секунд
     if (chunkElapsed >= _maxChunkDuration) {
       await _rotateChunk(discardIfSilent: false);
       return;
     }
 
-    // 2. Нарізка по паузі після того, як користувач почав говорити
     if (_hasDetectedSpeechInChunk && _lastSpeechTime != null) {
       final silenceDuration = now.difference(_lastSpeechTime!);
       if (silenceDuration >= _silenceCutoff) {
+        onAmplitudeChanged?.call(0.0);
         onSpeechStateChanged?.call(false);
         await _rotateChunk(discardIfSilent: true);
       }
@@ -226,7 +225,7 @@ class AudioRecorderService {
         final isTooShort = duration < _minSpeechDuration;
         if (discardIfSilent && (!_hasDetectedSpeechInChunk || isTooShort)) {
           await _deleteLocalFile(path);
-          _chunkCounter--; // Не витрачаємо ID на порожній шум
+          _chunkCounter--;
         } else {
           final chunk = AudioChunk(
             sessionId: _currentSessionId!,
@@ -243,7 +242,6 @@ class AudioRecorderService {
       }
     } catch (e) {
       onError?.call('Помилка нарізки/надсилання аудіофрагмента: $e');
-      // Якщо мережеве надсилання не вдалося, продовжуємо запис у новий файл.
       if (_isSessionActive && !_isPaused && !_isChunkRecording) {
         try {
           await _startNewChunk();
@@ -269,9 +267,9 @@ class AudioRecorderService {
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
     _amplitudeSub = null;
+    onAmplitudeChanged?.call(0.0);
     onSpeechStateChanged?.call(false);
 
-    // Якщо ротація чанка вже почалась, дочікуємося завершення його upload callback.
     if (_isRotatingChunk) {
       await _rotationCompleter?.future;
     }
@@ -302,7 +300,6 @@ class AudioRecorderService {
         }
       }
     } finally {
-      // Не залишаємо мікрофон/таймер активними, навіть якщо завантаження чанка впало.
       await _cleanupRecorder();
     }
   }
@@ -313,6 +310,7 @@ class AudioRecorderService {
     _amplitudeSub = null;
     _isChunkRecording = false;
     _isPaused = false;
+    onAmplitudeChanged?.call(0.0);
 
     final recorder = _recorder;
     _recorder = null;
