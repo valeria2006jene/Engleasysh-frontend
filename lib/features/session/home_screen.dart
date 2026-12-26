@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../core/widgets.dart';
@@ -54,8 +55,12 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isUploadingChunk = false;
   bool _isFinishing = false;
   bool _isPaused = false;
-  double _voiceLevel = 0.0;
+  final ValueNotifier<double> _voiceLevelNotifier = ValueNotifier<double>(0.0);
   final List<AudioChunk> _failedChunks = [];
+
+  Timer? _silenceTimer;
+  int _silenceSeconds = 0;
+  bool _showSilenceHint = false;
 
   // ======================================================
   // ІНІЦІАЛІЗАЦІЯ
@@ -84,8 +89,11 @@ class _HomeScreenState extends State<HomeScreen>
       onSpeechStateChanged: _onSpeechStateChanged,
       onAmplitudeChanged: (level) {
         if (!mounted || !_isConversationActive || _isPaused) return;
-        if ((level - _voiceLevel).abs() > 0.04 || level == 0.0) {
-          setState(() => _voiceLevel = level);
+        if (level > 0.15 && _showSilenceHint) {
+          _resetSilenceTimer();
+        }
+        if ((level - _voiceLevelNotifier.value).abs() > 0.03 || level == 0.0) {
+          _voiceLevelNotifier.value = level;
         }
       },
       onChunkReady: _handleNewChunk,
@@ -93,14 +101,61 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  void _resetSilenceTimer() {
+    _silenceSeconds = 0;
+    if (_showSilenceHint && mounted) {
+      setState(() => _showSilenceHint = false);
+    }
+  }
+
+  void _startSilenceMonitor() {
+    _silenceTimer?.cancel();
+    _silenceSeconds = 0;
+    _showSilenceHint = false;
+
+    _silenceTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted ||
+          !_isConversationActive ||
+          !_isRunning ||
+          _isPaused ||
+          _isFinishing ||
+          _demoFinished ||
+          _currentState == ConversationState.speaking ||
+          _currentState == ConversationState.thinking) {
+        return;
+      }
+
+      _silenceSeconds++;
+
+      if (_silenceSeconds == 15 && !_showSilenceHint) {
+        setState(() => _showSilenceHint = true);
+      } else if (_silenceSeconds >= 30) {
+        _silenceTimer?.cancel();
+        _togglePause();
+      }
+    });
+  }
+
+  void _stopSilenceMonitor() {
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _silenceSeconds = 0;
+    _showSilenceHint = false;
+  }
+
   void _onSpeechStateChanged(bool isSpeaking) {
     if (!mounted || !_isConversationActive) return;
+
+    if (isSpeaking) {
+      _resetSilenceTimer();
+    } else {
+      _voiceLevelNotifier.value = 0.0;
+    }
 
     setState(() {
       _currentState = isSpeaking
           ? ConversationState.speaking
           : ConversationState.listening;
-      if (!isSpeaking) _voiceLevel = 0.0;
     });
 
     if (isSpeaking) {
@@ -157,7 +212,8 @@ class _HomeScreenState extends State<HomeScreen>
       }
       if (mounted) {
         setState(() => _isUploadingChunk = false);
-        if (_isConversationActive) {
+        if (_isConversationActive &&
+            _currentState == ConversationState.thinking) {
           _currentState = ConversationState.listening;
         }
       }
@@ -205,16 +261,17 @@ class _HomeScreenState extends State<HomeScreen>
         return;
       }
 
+      _voiceLevelNotifier.value = 0.0;
       setState(() {
         _sessionId = serverSessionId;
         _isConversationActive = true;
         _demoFinished = false;
         _isRunning = true;
         _isPaused = false;
-        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
         _messages.clear();
       });
+      _startSilenceMonitor();
     } catch (e) {
       _showErrorSnackBar('Не вдалося розпочати сесію: $e');
     } finally {
@@ -229,18 +286,20 @@ class _HomeScreenState extends State<HomeScreen>
     if (_isPaused) {
       await _recorderService.resumeSession();
       if (!mounted) return;
+      _voiceLevelNotifier.value = 0.0;
       setState(() {
         _isPaused = false;
-        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
       });
+      _startSilenceMonitor();
     } else {
+      _stopSilenceMonitor();
       await _recorderService.pauseSession();
       _pulseController.stop();
       if (!mounted) return;
+      _voiceLevelNotifier.value = 0.0;
       setState(() {
         _isPaused = true;
-        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
       });
     }
@@ -272,6 +331,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _endConversation() async {
     if (!_isRunning || _isFinishing) return;
+    _stopSilenceMonitor();
     _isRunning = false;
     setState(() => _isFinishing = true);
     final sessionId = _sessionId;
@@ -294,11 +354,11 @@ class _HomeScreenState extends State<HomeScreen>
       final report = finished['report'];
       if (!mounted) return;
 
+      _voiceLevelNotifier.value = 0.0;
       setState(() {
         _isConversationActive = true;
         _demoFinished = true;
         _isPaused = false;
-        _voiceLevel = 0.0;
         _currentState = ConversationState.listening;
         _sessionId = null;
         _failedChunks.clear();
@@ -418,6 +478,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (_isPaused) {
       return 'На паузі';
     }
+    if (_showSilenceHint) {
+      return 'Не чую тебе - перевір мікрофон або говори';
+    }
     switch (_currentState) {
       case ConversationState.speaking:
         return 'Ти говориш...';
@@ -438,9 +501,6 @@ class _HomeScreenState extends State<HomeScreen>
     final isSpeaking = _currentState == ConversationState.speaking && !_demoFinished;
     final size = compact ? 76.0 : 140.0;
     final showLoader = _isStarting || (compact && _isFinishing);
-    final targetLevel = (compact && isSpeaking && !_isPaused && !_isFinishing)
-        ? _voiceLevel
-        : 0.0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -465,57 +525,70 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           )
         else
-          TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 0.0, end: targetLevel),
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            builder: (context, level, child) {
-              final glowColor = compact && isSpeaking
-                  ? Colors.redAccent
-                  : const Color(0xFF466B88);
+          ValueListenableBuilder<double>(
+            valueListenable: _voiceLevelNotifier,
+            builder: (context, voiceLevel, _) {
+              final targetLevel =
+                  (compact && isSpeaking && !_isPaused && !_isFinishing)
+                      ? voiceLevel
+                      : 0.0;
 
-              return Transform.scale(
-                scale: compact && isSpeaking ? 1.0 + 0.14 * level : 1.0,
-                child: Container(
-                  width: size,
-                  height: size,
-                  decoration: BoxDecoration(
-                    color: compact && isSpeaking
-                        ? Colors.redAccent
-                        : Colors.black,
-                    shape: BoxShape.circle,
-                    boxShadow: compact && !_isFinishing && !_isPaused && !_demoFinished
-                        ? [
-                            BoxShadow(
-                              color: glowColor.withValues(
-                                alpha: isSpeaking ? 0.35 + 0.45 * level : 0.25,
-                              ),
-                              blurRadius: isSpeaking ? 18 + 34 * level : 16,
-                              spreadRadius: isSpeaking ? 4 + 20 * level : 2,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: child,
-                ),
+              return TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0.0, end: targetLevel),
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOut,
+                builder: (context, level, child) {
+                  final glowColor = compact && isSpeaking
+                      ? Colors.redAccent
+                      : const Color(0xFF466B88);
+
+                  return Transform.scale(
+                    scale: compact && isSpeaking ? 1.0 + 0.14 * level : 1.0,
+                    child: Container(
+                      width: size,
+                      height: size,
+                      decoration: BoxDecoration(
+                        color: compact && isSpeaking
+                            ? Colors.redAccent
+                            : Colors.black,
+                        shape: BoxShape.circle,
+                        boxShadow: compact &&
+                                !_isFinishing &&
+                                !_isPaused &&
+                                !_demoFinished
+                            ? [
+                                BoxShadow(
+                                  color: glowColor.withValues(
+                                    alpha: isSpeaking ? 0.35 + 0.45 * level : 0.25,
+                                  ),
+                                  blurRadius: isSpeaking ? 18 + 34 * level : 16,
+                                  spreadRadius: isSpeaking ? 4 + 20 * level : 2,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: child,
+                    ),
+                  );
+                },
+                child: showLoader
+                    ? Center(
+                        child: SizedBox(
+                          width: compact ? 28 : 42,
+                          height: compact ? 28 : 42,
+                          child: const CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 3,
+                          ),
+                        ),
+                      )
+                    : Icon(
+                        Icons.mic_none_rounded,
+                        color: Colors.white,
+                        size: compact ? 38 : 70,
+                      ),
               );
             },
-            child: showLoader
-                ? Center(
-                    child: SizedBox(
-                      width: compact ? 28 : 42,
-                      height: compact ? 28 : 42,
-                      child: const CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 3,
-                      ),
-                    ),
-                  )
-                : Icon(
-                    Icons.mic_none_rounded,
-                    color: Colors.white,
-                    size: compact ? 38 : 70,
-                  ),
           ),
         if (!compact) ...[
           const SizedBox(height: 34),
@@ -823,6 +896,8 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _stopSilenceMonitor();
+    _voiceLevelNotifier.dispose();
     _recorderService.dispose();
     _pulseController.dispose();
     _scrollController.dispose();

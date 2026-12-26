@@ -9,7 +9,7 @@ class AudioRecorderService {
   AudioRecorder? _recorder;
 
   // Параметри нарізки
-  static const double _speechDbThreshold = -28.0; // Поріг гучності мовлення (dBFS)
+  static const double _speechDbThreshold = -32.0; // Поріг гучності мовлення (dBFS)
   static const Duration _silenceCutoff = Duration(seconds: 4); // Пауза для закриття чанка
   static const Duration _maxChunkDuration = Duration(seconds: 30); // Макс. довжина чанка
   static const Duration _minSpeechDuration = Duration(milliseconds: 1200); // Ігнор короткого шуму
@@ -35,6 +35,7 @@ class AudioRecorderService {
   DateTime? _chunkStartTime;
   DateTime? _lastSpeechTime;
   bool _hasDetectedSpeechInChunk = false;
+  bool _isCurrentlySpeaking = false;
 
   // Колбеки для UI та мережевого шару
   final void Function(bool isSpeaking)? onSpeechStateChanged;
@@ -87,6 +88,7 @@ class AudioRecorderService {
   Future<void> pauseSession() async {
     if (!_isSessionActive || _isPaused) return;
     _isPaused = true;
+    _isCurrentlySpeaking = false;
 
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
@@ -144,6 +146,7 @@ class AudioRecorderService {
     _chunkStartTime = DateTime.now();
     _lastSpeechTime = null;
     _hasDetectedSpeechInChunk = false;
+    _isCurrentlySpeaking = false;
 
     final filePath = await _buildChunkPath(_currentSessionId!, _chunkCounter);
     await recorder.start(_wavConfig, path: filePath);
@@ -168,11 +171,12 @@ class AudioRecorderService {
       onAmplitudeChanged?.call(isSpeakingNow ? normalized : 0.0);
 
       if (isSpeakingNow) {
-        if (!_hasDetectedSpeechInChunk) {
-          _hasDetectedSpeechInChunk = true;
+        _hasDetectedSpeechInChunk = true;
+        _lastSpeechTime = now;
+        if (!_isCurrentlySpeaking) {
+          _isCurrentlySpeaking = true;
           onSpeechStateChanged?.call(true);
         }
-        _lastSpeechTime = now;
       }
     });
 
@@ -199,6 +203,7 @@ class AudioRecorderService {
     if (_hasDetectedSpeechInChunk && _lastSpeechTime != null) {
       final silenceDuration = now.difference(_lastSpeechTime!);
       if (silenceDuration >= _silenceCutoff) {
+        _isCurrentlySpeaking = false;
         onAmplitudeChanged?.call(0.0);
         onSpeechStateChanged?.call(false);
         await _rotateChunk(discardIfSilent: true);
@@ -216,6 +221,7 @@ class AudioRecorderService {
     try {
       final path = await recorder.stop();
       _isChunkRecording = false;
+      _isCurrentlySpeaking = false;
 
       final duration = _chunkStartTime != null
           ? DateTime.now().difference(_chunkStartTime!)
@@ -263,6 +269,7 @@ class AudioRecorderService {
     if (!_isSessionActive) return;
     _isSessionActive = false;
     _isPaused = false;
+    _isCurrentlySpeaking = false;
 
     _chunkMonitorTimer?.cancel();
     await _amplitudeSub?.cancel();
@@ -310,6 +317,7 @@ class AudioRecorderService {
     _amplitudeSub = null;
     _isChunkRecording = false;
     _isPaused = false;
+    _isCurrentlySpeaking = false;
     onAmplitudeChanged?.call(0.0);
 
     final recorder = _recorder;
@@ -346,6 +354,7 @@ class AudioRecorderService {
   Future<void> dispose() async {
     _isSessionActive = false;
     _isPaused = false;
+    _isCurrentlySpeaking = false;
     await _cleanupRecorder();
   }
 }
