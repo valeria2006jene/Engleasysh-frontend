@@ -322,8 +322,6 @@ class AudioRecorderService {
 
       // 1) СПОЧАТКУ миттєво перезапускаємо запис на тому ж екземплярі AudioRecorder
       if (_isSessionActive && !_isPaused) {
-        await _amplitudeSub?.cancel();
-        _amplitudeSub = null;
         await _startNewChunk();
         _startMonitoring();
       }
