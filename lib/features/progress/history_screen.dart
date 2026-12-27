@@ -1,42 +1,123 @@
 import 'package:flutter/material.dart';
 import '../../core/widgets.dart';
+import '../../models/app_message.dart';
 import 'all_notifications_screen.dart';
 
 class HistoryScreen extends StatelessWidget {
   final String userName;
   final String avatarUrl;
+  final NotificationContextData? contextData;
+  final int maxVisibleNotifications;
 
   const HistoryScreen({
     super.key,
     required this.userName,
     required this.avatarUrl,
+    this.contextData,
+    this.maxVisibleNotifications = 4,
   });
+
+  String _formatRelativeTime(DateTime? timestamp) {
+    if (timestamp == null) return 'щойно';
+    final diff = DateTime.now().difference(timestamp);
+    if (diff.inMinutes < 1) return 'щойно';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} хв';
+    if (diff.inHours < 24) return '${diff.inHours} год';
+    if (diff.inDays < 7) return '${diff.inDays} дн';
+    final weeks = (diff.inDays / 7).floor();
+    return '$weeks тиж';
+  }
+
+  List<_HistoryEntry> _buildRecentEntries(DateTime now) {
+    final data = contextData;
+    final entries = <_HistoryEntry>[
+      _HistoryEntry(
+        header: 'Нещодавні',
+        message: AppMessage(
+          emoji: '🐣',
+          text: 'Привіт! Вітаю в Engleasysh — будемо вивчати мову разом.',
+          time: _formatRelativeTime(data?.firstSeenAt ?? now),
+        ),
+      ),
+    ];
+
+    if (data != null) {
+      if (data.completedSessionsCount >= 1) {
+        entries.add(
+          _HistoryEntry(
+            message: AppMessage(
+              emoji: '🎙️',
+              text: 'Перший контакт: ти вже провела першу голосову сесію!',
+              time: _formatRelativeTime(data.lastSessionAt),
+            ),
+          ),
+        );
+      }
+
+      if (data.wordsDueForReview >= 5) {
+        entries.add(
+          _HistoryEntry(
+            header: 'Раніше',
+            message: AppMessage(
+              emoji: '📚',
+              text: 'Час повторити ${data.wordsDueForReview} слів зі словника, щоб не забути!',
+              time: _formatRelativeTime(data.lastSessionAt),
+            ),
+          ),
+        );
+      }
+
+      if (data.streakDays >= 2) {
+        entries.add(
+          _HistoryEntry(
+            message: AppMessage(
+              emoji: '🔥',
+              text: 'Вогонь! Ти вже ${data.streakDays} дн. поспіль практикуєш англійську.',
+              time: _formatRelativeTime(data.lastSessionAt),
+            ),
+          ),
+        );
+      }
+
+      if (data.dictionaryWordsCount >= 1) {
+        entries.add(
+          _HistoryEntry(
+            message: AppMessage(
+              emoji: '📖',
+              text: 'У словнику вже ${data.dictionaryWordsCount} слів — так тримати.',
+              time: _formatRelativeTime(data.lastSessionAt),
+            ),
+          ),
+        );
+      }
+
+      if (data.lastSessionAt != null &&
+          now.difference(data.lastSessionAt!) >= const Duration(days: 3)) {
+        entries.add(
+          _HistoryEntry(
+            message: AppMessage(
+              emoji: '🌙',
+              text: 'Давно тебе не було. Повернися до навчання!',
+              time: _formatRelativeTime(data.lastSessionAt),
+            ),
+          ),
+        );
+      }
+    }
+
+    final limited = entries.take(maxVisibleNotifications).toList();
+    // Прибираємо дубль заголовка "Раніше", якщо він стоїть на першому елементі
+    if (limited.isNotEmpty && limited.first.header == 'Раніше') {
+      limited[0] = _HistoryEntry(header: 'Нещодавні', message: limited.first.message);
+    }
+    return limited;
+  }
 
   @override
   Widget build(BuildContext context) {
-  
-final notifications = [
-      {
-        "title": "Нещодавні",
-        "text": "🐣 Я сьогодні навчився новому слову. А ти?",
-        "time": "35 min",
-      },
-      {
-        "title": "Раніше",
-        "text": "🌆 Розкажи, як сьогодні пройшов твій день?",
-        "time": "5h",
-      },
-      {
-        "title": "",
-        "text": "📚 Час повторити 5 слів зі словника, щоб не забути!",
-        "time": "1d",
-      },
-      {
-        "title": "",
-        "text": "🔥 Ти вже 6 днів поспіль практикуєш англійську!",
-        "time": "2d",
-      },
-    ];
+    final entries = _buildRecentEntries(DateTime.now());
+    final shownHeaders = <String>{};
+
     return Container(
       color: bgColor,
       child: SafeArea(
@@ -75,17 +156,21 @@ final notifications = [
                             ),
                           ),
                           const SizedBox(height: 18),
-                          ...notifications.map((item) {
+                          ...entries.map((entry) {
+                            final header = entry.header;
+                            final showHeader = header != null && shownHeaders.add(header);
+                            final msg = entry.message;
+
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                if (item["title"]!.isNotEmpty)
+                                if (showHeader)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 6),
                                     child: Align(
                                       alignment: Alignment.centerRight,
                                       child: Text(
-                                        item["title"]!,
+                                        header,
                                         style: const TextStyle(
                                           fontSize: 13,
                                           color: Color(0xff73879C),
@@ -114,7 +199,7 @@ final notifications = [
                                     children: [
                                       Expanded(
                                         child: Text(
-                                          item["text"]!,
+                                          '${msg.emoji ?? ''} ${msg.text ?? ''}'.trim(),
                                           style: const TextStyle(
                                             fontSize: 14.5,
                                             height: 1.35,
@@ -125,7 +210,7 @@ final notifications = [
                                       ),
                                       const SizedBox(width: 8),
                                       Text(
-                                        item["time"]!,
+                                        msg.time ?? '',
                                         style: const TextStyle(
                                           fontSize: 11,
                                           color: Color(0xff8E9BAB),
@@ -153,13 +238,14 @@ final notifications = [
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (context) =>
-                                        const AllNotificationsScreen(),
+                                    builder: (context) => AllNotificationsScreen(
+                                      contextData: contextData,
+                                    ),
                                   ),
                                 );
                               },
                               child: const Text(
-                                "Переглянути всі сповіщення",
+                                'Переглянути всі сповіщення',
                                 style: TextStyle(
                                   color: fontColor,
                                   fontSize: 15,
@@ -181,4 +267,14 @@ final notifications = [
       ),
     );
   }
+}
+
+class _HistoryEntry {
+  final String? header;
+  final AppMessage message;
+
+  const _HistoryEntry({
+    this.header,
+    required this.message,
+  });
 }

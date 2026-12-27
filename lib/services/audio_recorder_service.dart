@@ -9,15 +9,15 @@ class AudioRecorderService {
   AudioRecorder? _recorder;
 
   // Параметри згідно з Notion + таймаути тиші
-  static const double _speechStartThreshold = -37.0; // Середина між -39.0 і -35.0
-  static const double _speechKeepThreshold = -41.0;  // Утримання тихішої мови
-  static const Duration _silenceCutoff = Duration(seconds: 8); // Пауза 8 с для відправки чанка (сесія триває)
-  static const Duration _maxChunkDuration = Duration(seconds: 10); // Відправка чанка кожні 10 с
-  static const Duration _minSpeechDuration = Duration(milliseconds: 1200); // Ігнор короткого шуму
-  static const Duration _minSessionDuration = Duration(seconds: 31); // Мін. тривалість для збереження сесії
-  static const Duration _noSpeechWarningTimeout = Duration(seconds: 15); // Попередження після 15 с тиші
-  static const Duration _noSpeechPauseTimeout = Duration(seconds: 30); // Автопауза після 30 с тиші
-  static const int _maxUploadRetries = 3; // До 3 спроб відправки чанка
+  static const double _speechStartThreshold = -36.0;
+  static const double _speechKeepThreshold = -40.0;
+  static const Duration _silenceCutoff = Duration(seconds: 8);
+  static const Duration _maxChunkDuration = Duration(seconds: 10);
+  static const Duration _minSpeechDuration = Duration(milliseconds: 1200);
+  static const Duration _minSessionDuration = Duration(seconds: 31);
+  static const Duration _noSpeechWarningTimeout = Duration(seconds: 15);
+  static const Duration _noSpeechPauseTimeout = Duration(seconds: 30);
+  static const int _maxUploadRetries = 3;
   static const Duration _retryDelay = Duration(seconds: 2);
 
   // Конфігурація запису: WAV, 16kHz, Mono
@@ -41,8 +41,8 @@ class AudioRecorderService {
   DateTime? _sessionStartTime;
   DateTime? _chunkStartTime;
   DateTime? _lastSpeechTime;
-  DateTime? _lastAnySpeechTime; // Коли востаннє було будь-яке мовлення за всю сесію
-  bool _hasSentSilenceWarning = false; // Щоб не дублювати "Не чую тебе..."
+  DateTime? _lastAnySpeechTime;
+  bool _hasSentSilenceWarning = false;
   bool _hasDetectedSpeechInChunk = false;
   bool _isCurrentlySpeaking = false;
   int _silentSamples = 0;
@@ -227,16 +227,15 @@ class AudioRecorderService {
   }
 
   /// Перевірка умов:
-  /// - 15 с тиші → попередження "Не чую тебе..."
-  /// - 30 с тиші → автопауза сесії
-  /// - 8 с паузи після мовлення або 10 с довжини чанка (якщо не говориш) → відправка чанка (сесія триває)
+  /// - 15 с тиші -> попередження "Не чую тебе..."
+  /// - 30 с тиші -> автопауза сесії
+  /// - 8 с паузи після мовлення або 10 с довжини чанка (якщо не говориш) -> відправка чанка (сесія триває)
   Future<void> _checkChunkBoundaries() async {
     if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
     if (_chunkStartTime == null) return;
 
     final now = DateTime.now();
 
-    // 1) Відстеження загальної тиші в сесії (15 с попередження / 30 с пауза)
     final lastSpeech = _lastAnySpeechTime ?? _sessionStartTime ?? now;
     final totalSilence = now.difference(lastSpeech);
 
@@ -252,7 +251,6 @@ class AudioRecorderService {
       onSilenceWarning?.call();
     }
 
-    // 2) Якщо користувач говорив і замовк на 8 с — відправляємо чанк, але сесію НЕ зупиняємо
     if (_hasDetectedSpeechInChunk && _lastSpeechTime != null) {
       final silenceDuration = now.difference(_lastSpeechTime!);
       if (silenceDuration >= _silenceCutoff) {
@@ -265,7 +263,6 @@ class AudioRecorderService {
       }
     }
 
-    // 3) Не ріжемо чанк посеред репліки: чекаємо, поки користувач зробить паузу
     final chunkElapsed = now.difference(_chunkStartTime!);
     if (!_isCurrentlySpeaking && chunkElapsed >= _maxChunkDuration) {
       await _rotateChunk(discardIfSilent: true);
@@ -320,13 +317,11 @@ class AudioRecorderService {
       final hadSpeech = _hasDetectedSpeechInChunk;
       final finishedChunkId = _chunkCounter;
 
-      // 1) СПОЧАТКУ миттєво перезапускаємо запис на тому ж екземплярі AudioRecorder
       if (_isSessionActive && !_isPaused) {
         await _startNewChunk();
         _startMonitoring();
       }
 
-      // 2) ПОТІМ у фоні відправляємо готовий чанк на сервер (не блокуючи мікрофон)
       if (path != null && path.isNotEmpty) {
         final isTooShort = duration < _minSpeechDuration;
         if (discardIfSilent && (!hadSpeech || isTooShort)) {

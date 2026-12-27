@@ -59,6 +59,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _silenceTimer;
   int _silenceSeconds = 0;
   bool _showSilenceHint = false;
+  int _speechVersion = 0;
+  bool _hintPending = false;
 
   // ======================================================
   // ІНІЦІАЛІЗАЦІЯ
@@ -75,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (level > 0.25 && _showSilenceHint) {
           _resetSilenceTimer();
         }
-        if ((level - _voiceLevelNotifier.value).abs() > 0.04 || level == 0.0) {
+        if ((level - _voiceLevelNotifier.value).abs() > 0.03 || level == 0.0) {
           _voiceLevelNotifier.value = level;
         }
       },
@@ -85,6 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _resetSilenceTimer() {
+    _speechVersion++;
     _silenceSeconds = 0;
     if (_showSilenceHint && mounted) {
       setState(() => _showSilenceHint = false);
@@ -110,8 +113,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
       _silenceSeconds++;
 
-      if (_silenceSeconds >= 15 && _silenceSeconds < 30 && !_showSilenceHint) {
+      if (_silenceSeconds == 10 && !_showSilenceHint) {
         setState(() => _showSilenceHint = true);
+        unawaited(_requestHint());
       } else if (_silenceSeconds >= 30) {
         _silenceTimer?.cancel();
         _togglePause();
@@ -119,7 +123,31 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  Future<void> _requestHint() async {
+    final id = _sessionId;
+    if (id == null || _hintPending) return;
+    final version = _speechVersion;
+    _hintPending = true;
+    try {
+      final hint = await SessionsApi.getHint(sessionId: id, silenceSeconds: 10);
+      if (mounted &&
+          _sessionId == id &&
+          _isRunning &&
+          !_isPaused &&
+          !_isFinishing &&
+          version == _speechVersion &&
+          hint.isNotEmpty) {
+        _addMessage(hint, false);
+      }
+    } catch (e) {
+      debugPrint('Hint failed: $e');
+    } finally {
+      _hintPending = false;
+    }
+  }
+
   void _stopSilenceMonitor() {
+    _speechVersion++;
     _silenceTimer?.cancel();
     _silenceTimer = null;
     _silenceSeconds = 0;
@@ -138,7 +166,9 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _currentState = isSpeaking
           ? ConversationState.speaking
-          : ConversationState.listening;
+          : (_isUploadingChunk
+              ? ConversationState.thinking
+              : ConversationState.listening);
     });
   }
 
@@ -147,8 +177,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (sessionId == null) return;
 
     if (mounted) {
-      _currentState = ConversationState.thinking;
-      setState(() => _isUploadingChunk = true);
+      setState(() {
+        if (_currentState != ConversationState.speaking) {
+          _currentState = ConversationState.thinking;
+        }
+        _isUploadingChunk = true;
+      });
     }
     var uploadSucceeded = false;
     try {
@@ -186,12 +220,14 @@ class _HomeScreenState extends State<HomeScreen> {
         } catch (_) {}
       }
       if (mounted) {
-        setState(() => _isUploadingChunk = false);
-        if (_isConversationActive &&
-            _currentState == ConversationState.thinking) {
-          _currentState = ConversationState.listening;
-          _resetSilenceTimer();
-        }
+        setState(() {
+          _isUploadingChunk = false;
+          if (_isConversationActive &&
+              _currentState == ConversationState.thinking) {
+            _currentState = ConversationState.listening;
+            _resetSilenceTimer();
+          }
+        });
       }
     }
   }

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../services/word_pronunciation_service.dart';
 import '../../services/vocab_api.dart';
 import '../../core/widgets.dart';
 import '../../models/vocab_word.dart';
@@ -19,6 +21,8 @@ class DictionaryScreen extends StatefulWidget {
 
 class _DictionaryScreenState extends State<DictionaryScreen> {
   final VocabApi _api = VocabApi();
+  final WordPronunciationService _pronunciation = WordPronunciationService();
+  String? _speakingWordId;
   final TextEditingController _searchController = TextEditingController();
 
   List<VocabWord> _allWords = [];
@@ -71,9 +75,25 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
     });
   }
 
+  Future<void> _speakWord(VocabWord word) async {
+    setState(() => _speakingWordId = word.id);
+    try {
+      await _pronunciation.speak(word.wordEn);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не вдалося озвучити слово: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _speakingWordId = null);
+    }
+  }
+
   @override
   void dispose() {
     _searchController.dispose();
+    unawaited(_pronunciation.dispose());
     super.dispose();
   }
 
@@ -256,10 +276,14 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                   ),
                 ),
                 const SizedBox(width: 14),
-                const Icon(
-                  Icons.volume_up_outlined,
-                  size: 22,
-                  color: fontColor,
+                IconButton(
+                  tooltip: 'Озвучити ${word.wordEn}',
+                  onPressed: () => _speakWord(word),
+                  icon: Icon(
+                    _speakingWordId == word.id ? Icons.volume_up : Icons.volume_up_outlined,
+                    size: 22,
+                    color: fontColor,
+                  ),
                 ),
               ],
             ),

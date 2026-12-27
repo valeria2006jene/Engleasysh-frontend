@@ -62,6 +62,19 @@ class SessionsApi {
     }
   }
 
+  static Future<String> getHint({
+    required String sessionId,
+    required int silenceSeconds,
+  }) async {
+    final uri = Uri.parse('$_base/$sessionId/hint')
+        .replace(queryParameters: {'silence_seconds': '$silenceSeconds'});
+    final response = await http
+        .post(uri, headers: await _headers())
+        .timeout(const Duration(seconds: 35));
+    final data = _decodeResponse(response);
+    return (data['hint'] ?? '').toString().trim();
+  }
+
   static Future<Map<String, dynamic>> getSession(String sessionId) async {
     final response = await http
         .get(Uri.parse('$_base/$sessionId'), headers: await _headers())
