@@ -8,11 +8,17 @@ import '../models/audio_chunk.dart';
 class AudioRecorderService {
   AudioRecorder? _recorder;
 
-  // Параметри нарізки
-  static const double _speechDbThreshold = -32.0; // Поріг гучності мовлення (dBFS)
-  static const Duration _silenceCutoff = Duration(seconds: 4); // Пауза для закриття чанка
-  static const Duration _maxChunkDuration = Duration(seconds: 30); // Макс. довжина чанка
+  // Параметри згідно з Notion + таймаути тиші
+  static const double _speechStartThreshold = -37.0; // Середина між -39.0 і -35.0
+  static const double _speechKeepThreshold = -41.0;  // Утримання тихішої мови
+  static const Duration _silenceCutoff = Duration(seconds: 8); // Пауза 8 с для відправки чанка (сесія триває)
+  static const Duration _maxChunkDuration = Duration(seconds: 10); // Відправка чанка кожні 10 с
   static const Duration _minSpeechDuration = Duration(milliseconds: 1200); // Ігнор короткого шуму
+  static const Duration _minSessionDuration = Duration(seconds: 31); // Мін. тривалість для збереження сесії
+  static const Duration _noSpeechWarningTimeout = Duration(seconds: 15); // Попередження після 15 с тиші
+  static const Duration _noSpeechPauseTimeout = Duration(seconds: 30); // Автопауза після 30 с тиші
+  static const int _maxUploadRetries = 3; // До 3 спроб відправки чанка
+  static const Duration _retryDelay = Duration(seconds: 2);
 
   // Конфігурація запису: WAV, 16kHz, Mono
   static const RecordConfig _wavConfig = RecordConfig(
@@ -32,31 +38,53 @@ class AudioRecorderService {
   bool _isRotatingChunk = false;
   Completer<void>? _rotationCompleter;
 
+  DateTime? _sessionStartTime;
   DateTime? _chunkStartTime;
   DateTime? _lastSpeechTime;
+  DateTime? _lastAnySpeechTime; // Коли востаннє було будь-яке мовлення за всю сесію
+  bool _hasSentSilenceWarning = false; // Щоб не дублювати "Не чую тебе..."
   bool _hasDetectedSpeechInChunk = false;
   bool _isCurrentlySpeaking = false;
+  int _silentSamples = 0;
+
+  // Незавершені фонові відправки, щоб stopSession міг їх дочекатися
+  final List<Future<void>> _pendingUploads = [];
 
   // Колбеки для UI та мережевого шару
   final void Function(bool isSpeaking)? onSpeechStateChanged;
   final void Function(double level)? onAmplitudeChanged;
   final Future<void> Function(AudioChunk chunk)? onChunkReady;
   final void Function(String error)? onError;
+  final void Function(String error)? onCriticalError;
+  final void Function(bool shouldSaveSession, Duration totalDuration)? onSessionStopped;
+  final void Function()? onAutoStopped;
+  final void Function()? onSilenceWarning;
+  final void Function()? onAutoPaused;
 
   AudioRecorderService({
     this.onSpeechStateChanged,
     this.onAmplitudeChanged,
     this.onChunkReady,
     this.onError,
+    this.onCriticalError,
+    this.onSessionStopped,
+    this.onAutoStopped,
+    this.onSilenceWarning,
+    this.onAutoPaused,
   });
 
   bool get isSessionActive => _isSessionActive;
   bool get isPaused => _isPaused;
+  Duration get sessionElapsed => _sessionStartTime == null
+      ? Duration.zero
+      : DateTime.now().difference(_sessionStartTime!);
 
   /// Перевірка дозволу та старт голосової сесії
   Future<bool> startSession({required String sessionId}) async {
     try {
       await _cleanupRecorder();
+      _pendingUploads.clear();
+
       final recorder = AudioRecorder();
       _recorder = recorder;
 
@@ -69,6 +97,9 @@ class AudioRecorderService {
 
       _currentSessionId = sessionId;
       _chunkCounter = 0;
+      _sessionStartTime = DateTime.now();
+      _lastAnySpeechTime = DateTime.now();
+      _hasSentSilenceWarning = false;
       _isSessionActive = true;
       _isPaused = false;
 
@@ -89,10 +120,9 @@ class AudioRecorderService {
     if (!_isSessionActive || _isPaused) return;
     _isPaused = true;
     _isCurrentlySpeaking = false;
+    _silentSamples = 0;
 
     _chunkMonitorTimer?.cancel();
-    await _amplitudeSub?.cancel();
-    _amplitudeSub = null;
     onAmplitudeChanged?.call(0.0);
     onSpeechStateChanged?.call(false);
 
@@ -118,16 +148,10 @@ class AudioRecorderService {
   Future<void> resumeSession() async {
     if (!_isSessionActive || !_isPaused) return;
     try {
-      final oldRecorder = _recorder;
-      _recorder = null;
-      if (oldRecorder != null) {
-        try {
-          await oldRecorder.dispose();
-        } catch (_) {}
-      }
-
-      _recorder = AudioRecorder();
+      _recorder ??= AudioRecorder();
       _isPaused = false;
+      _lastAnySpeechTime = DateTime.now();
+      _hasSentSilenceWarning = false;
 
       await _startNewChunk();
       _startMonitoring();
@@ -147,35 +171,50 @@ class AudioRecorderService {
     _lastSpeechTime = null;
     _hasDetectedSpeechInChunk = false;
     _isCurrentlySpeaking = false;
+    _silentSamples = 0;
 
     final filePath = await _buildChunkPath(_currentSessionId!, _chunkCounter);
     await recorder.start(_wavConfig, path: filePath);
     _isChunkRecording = true;
   }
 
-  /// Відстеження рівня гучності (пауз) і тривалості чанка
+  /// Відстеження рівня гучності (підписуємось на стрім лише 1 раз за сесію)
   void _startMonitoring() {
     final recorder = _recorder;
     if (recorder == null) return;
 
-    _amplitudeSub?.cancel();
-    _amplitudeSub = recorder
+    _amplitudeSub ??= recorder
         .onAmplitudeChanged(const Duration(milliseconds: 150))
         .listen((amp) {
       if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
 
       final now = DateTime.now();
-      final isSpeakingNow = amp.current > _speechDbThreshold;
+      final isSpeakingNow = _isCurrentlySpeaking
+          ? amp.current > _speechKeepThreshold
+          : amp.current > _speechStartThreshold;
 
-      final normalized = ((amp.current + 55.0) / 40.0).clamp(0.0, 1.0);
-      onAmplitudeChanged?.call(isSpeakingNow ? normalized : 0.0);
+      final normalized = ((amp.current + 55.0) / 35.0).clamp(0.0, 1.0);
+      onAmplitudeChanged?.call(
+        isSpeakingNow ? normalized : (_isCurrentlySpeaking ? 0.12 : 0.0),
+      );
 
       if (isSpeakingNow) {
+        _silentSamples = 0;
         _hasDetectedSpeechInChunk = true;
         _lastSpeechTime = now;
+        _lastAnySpeechTime = now;
+        _hasSentSilenceWarning = false;
         if (!_isCurrentlySpeaking) {
           _isCurrentlySpeaking = true;
           onSpeechStateChanged?.call(true);
+        }
+      } else if (_isCurrentlySpeaking) {
+        _silentSamples++;
+        if (_silentSamples >= 3) {
+          _silentSamples = 0;
+          _isCurrentlySpeaking = false;
+          onAmplitudeChanged?.call(0.0);
+          onSpeechStateChanged?.call(false);
         }
       }
     });
@@ -187,31 +226,80 @@ class AudioRecorderService {
     );
   }
 
-  /// Перевірка умов нарізки (пауза 4с або ліміт 30с)
+  /// Перевірка умов:
+  /// - 15 с тиші → попередження "Не чую тебе..."
+  /// - 30 с тиші → автопауза сесії
+  /// - 8 с паузи після мовлення або 10 с довжини чанка (якщо не говориш) → відправка чанка (сесія триває)
   Future<void> _checkChunkBoundaries() async {
     if (!_isSessionActive || _isPaused || !_isChunkRecording || _isRotatingChunk) return;
     if (_chunkStartTime == null) return;
 
     final now = DateTime.now();
-    final chunkElapsed = now.difference(_chunkStartTime!);
 
-    if (chunkElapsed >= _maxChunkDuration) {
-      await _rotateChunk(discardIfSilent: false);
+    // 1) Відстеження загальної тиші в сесії (15 с попередження / 30 с пауза)
+    final lastSpeech = _lastAnySpeechTime ?? _sessionStartTime ?? now;
+    final totalSilence = now.difference(lastSpeech);
+
+    if (!_isCurrentlySpeaking && totalSilence >= _noSpeechPauseTimeout) {
+      _hasSentSilenceWarning = false;
+      onAutoPaused?.call();
+      await pauseSession();
       return;
+    } else if (!_isCurrentlySpeaking &&
+        totalSilence >= _noSpeechWarningTimeout &&
+        !_hasSentSilenceWarning) {
+      _hasSentSilenceWarning = true;
+      onSilenceWarning?.call();
     }
 
+    // 2) Якщо користувач говорив і замовк на 8 с — відправляємо чанк, але сесію НЕ зупиняємо
     if (_hasDetectedSpeechInChunk && _lastSpeechTime != null) {
       final silenceDuration = now.difference(_lastSpeechTime!);
       if (silenceDuration >= _silenceCutoff) {
         _isCurrentlySpeaking = false;
+        _silentSamples = 0;
         onAmplitudeChanged?.call(0.0);
         onSpeechStateChanged?.call(false);
         await _rotateChunk(discardIfSilent: true);
+        return;
+      }
+    }
+
+    // 3) Не ріжемо чанк посеред репліки: чекаємо, поки користувач зробить паузу
+    final chunkElapsed = now.difference(_chunkStartTime!);
+    if (!_isCurrentlySpeaking && chunkElapsed >= _maxChunkDuration) {
+      await _rotateChunk(discardIfSilent: true);
+    }
+  }
+
+  /// Відправка чанка з до 3 автоматичними спробами при збої
+  Future<void> _uploadChunkWithRetry(AudioChunk chunk) async {
+    if (onChunkReady == null) return;
+
+    for (int attempt = 1; attempt <= _maxUploadRetries; attempt++) {
+      try {
+        await onChunkReady!(chunk);
+        await _deleteLocalFile(chunk.filePath);
+        return;
+      } catch (e) {
+        if (attempt < _maxUploadRetries) {
+          onError?.call(
+            'Нестабільний зв’язок. Повторна спроба $attempt/$_maxUploadRetries...',
+          );
+          await Future.delayed(_retryDelay);
+        } else {
+          const msg = 'Не вдалося відправити аудіо після 3 спроб. Сесію зупинено.';
+          onCriticalError?.call(msg);
+          if (_isSessionActive) {
+            await stopSession();
+          }
+          return;
+        }
       }
     }
   }
 
-  /// Зупинка поточного чанка, валідація і запуск наступного
+  /// Зупинка поточного чанка, НЕБЛОКУЮЧА відправка і миттєвий запуск наступного
   Future<void> _rotateChunk({required bool discardIfSilent}) async {
     final recorder = _recorder;
     if (_isRotatingChunk || !_isChunkRecording || recorder == null) return;
@@ -219,38 +307,51 @@ class AudioRecorderService {
     _rotationCompleter = Completer<void>();
 
     try {
+      _chunkMonitorTimer?.cancel();
+
       final path = await recorder.stop();
       _isChunkRecording = false;
       _isCurrentlySpeaking = false;
+      _silentSamples = 0;
 
       final duration = _chunkStartTime != null
           ? DateTime.now().difference(_chunkStartTime!)
           : Duration.zero;
+      final hadSpeech = _hasDetectedSpeechInChunk;
+      final finishedChunkId = _chunkCounter;
 
+      // 1) СПОЧАТКУ миттєво перезапускаємо запис на тому ж екземплярі AudioRecorder
+      if (_isSessionActive && !_isPaused) {
+        await _amplitudeSub?.cancel();
+        _amplitudeSub = null;
+        await _startNewChunk();
+        _startMonitoring();
+      }
+
+      // 2) ПОТІМ у фоні відправляємо готовий чанк на сервер (не блокуючи мікрофон)
       if (path != null && path.isNotEmpty) {
         final isTooShort = duration < _minSpeechDuration;
-        if (discardIfSilent && (!_hasDetectedSpeechInChunk || isTooShort)) {
+        if (discardIfSilent && (!hadSpeech || isTooShort)) {
           await _deleteLocalFile(path);
-          _chunkCounter--;
-        } else {
+        } else if (onChunkReady != null) {
           final chunk = AudioChunk(
             sessionId: _currentSessionId!,
-            chunkId: _chunkCounter,
+            chunkId: finishedChunkId,
             filePath: path,
             duration: duration,
           );
-          await onChunkReady?.call(chunk);
+          final uploadFuture = _uploadChunkWithRetry(chunk);
+          _pendingUploads.add(uploadFuture);
+          uploadFuture.whenComplete(() => _pendingUploads.remove(uploadFuture));
         }
-      }
-
-      if (_isSessionActive && !_isPaused) {
-        await _startNewChunk();
       }
     } catch (e) {
       onError?.call('Помилка нарізки/надсилання аудіофрагмента: $e');
       if (_isSessionActive && !_isPaused && !_isChunkRecording) {
         try {
+          _recorder ??= AudioRecorder();
           await _startNewChunk();
+          _startMonitoring();
         } catch (restartError) {
           onError?.call('Не вдалося відновити запис: $restartError');
         }
@@ -264,16 +365,18 @@ class AudioRecorderService {
     }
   }
 
-  /// Завершення сесії (збереження фінального чанка та зупинка запису)
+  /// Завершення сесії (збереження фінального чанка, очікування відправок, перевірка 31 с)
   Future<void> stopSession() async {
     if (!_isSessionActive) return;
     _isSessionActive = false;
     _isPaused = false;
     _isCurrentlySpeaking = false;
+    _silentSamples = 0;
+
+    final totalDuration = sessionElapsed;
+    final shouldSaveSession = totalDuration >= _minSessionDuration;
 
     _chunkMonitorTimer?.cancel();
-    await _amplitudeSub?.cancel();
-    _amplitudeSub = null;
     onAmplitudeChanged?.call(0.0);
     onSpeechStateChanged?.call(false);
 
@@ -294,20 +397,28 @@ class AudioRecorderService {
         if (path != null &&
             path.isNotEmpty &&
             _hasDetectedSpeechInChunk &&
-            duration >= _minSpeechDuration) {
+            duration >= _minSpeechDuration &&
+            onChunkReady != null) {
           final finalChunk = AudioChunk(
             sessionId: _currentSessionId!,
             chunkId: _chunkCounter,
             filePath: path,
             duration: duration,
           );
-          await onChunkReady?.call(finalChunk);
+          final uploadFuture = _uploadChunkWithRetry(finalChunk);
+          _pendingUploads.add(uploadFuture);
+          uploadFuture.whenComplete(() => _pendingUploads.remove(uploadFuture));
         } else if (path != null) {
           await _deleteLocalFile(path);
         }
       }
+
+      if (_pendingUploads.isNotEmpty) {
+        await Future.wait(List<Future<void>>.from(_pendingUploads));
+      }
     } finally {
       await _cleanupRecorder();
+      onSessionStopped?.call(shouldSaveSession, totalDuration);
     }
   }
 
@@ -318,6 +429,7 @@ class AudioRecorderService {
     _isChunkRecording = false;
     _isPaused = false;
     _isCurrentlySpeaking = false;
+    _silentSamples = 0;
     onAmplitudeChanged?.call(0.0);
 
     final recorder = _recorder;
@@ -355,6 +467,7 @@ class AudioRecorderService {
     _isSessionActive = false;
     _isPaused = false;
     _isCurrentlySpeaking = false;
+    _silentSamples = 0;
     await _cleanupRecorder();
   }
 }

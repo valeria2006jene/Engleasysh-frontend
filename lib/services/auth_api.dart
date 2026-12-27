@@ -1,7 +1,8 @@
-import 'dart:convert';
+ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '../core/app_config.dart';
+import 'profile_storage.dart';
 
 class AuthApi {
   AuthApi._();
@@ -54,7 +55,48 @@ class AuthApi {
     if (token == null || token.isEmpty) {
       throw Exception('Сервер не повернув токен авторизації');
     }
+
     await saveToken(token);
+
+    // Зберігаємо реальний email одразу при успішній авторизації
+    final email = (body['email'] ?? '').toString().trim();
+    if (email.isNotEmpty) {
+      await ProfileStorage.saveCurrentEmail(email);
+    }
+
     return token;
+  }
+
+  static Future<void> changePassword({
+    required String oldPassword,
+    required String newPassword,
+  }) async {
+    final token = await getToken();
+    if (token == null || token.isEmpty) {
+      throw Exception('Ви не авторизовані');
+    }
+
+    final uri = Uri.parse('${AppConfig.baseUrl}/api/v1/auth/change-password');
+    final response = await http
+        .post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'old_password': oldPassword,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final Map<String, dynamic> data = response.body.isNotEmpty
+          ? jsonDecode(response.body) as Map<String, dynamic>
+          : <String, dynamic>{};
+      throw Exception(data['detail']?.toString() ??
+          'Не вдалося змінити пароль (${response.statusCode})');
+    }
   }
 }

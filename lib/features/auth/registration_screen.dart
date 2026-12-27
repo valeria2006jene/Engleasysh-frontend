@@ -1,7 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../main.dart';
 import '../../services/auth_api.dart';
+import '../../services/profile_storage.dart';
 
 class RegistrationScreen extends StatefulWidget {
   const RegistrationScreen({super.key});
@@ -74,7 +76,27 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           nickname: email.split('@').first,
         );
       }
-      globalUserName = email.split('@').first;
+      // Просимо диспетчер паролів зберегти/оновити введені дані
+      TextInput.finishAutofillContext();
+
+      // Зберігаємо реальний email і підтягуємо локально збережений профіль
+      await ProfileStorage.saveCurrentEmail(email);
+      final saved = await ProfileStorage.loadProfile(email);
+
+      globalUserEmail = email;
+      if (saved != null) {
+        globalUserName = saved['name']!.isNotEmpty
+            ? saved['name']!
+            : email.split('@').first;
+        globalUserStatus = saved['status']!;
+        globalUserPhone = saved['phone']!.isNotEmpty ? saved['phone']! : '+380';
+        if (saved['avatar']!.isNotEmpty) {
+          globalUserAvatar = saved['avatar']!;
+        }
+      } else {
+        globalUserName = email.split('@').first;
+      }
+
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
@@ -131,129 +153,138 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             child: Form(
               key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    _isLogin ? 'Вхід в акаунт' : 'Створити акаунт',
-                    style: const TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                        color: fontColor),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 36),
-                  _buildInputCard(
-                    child: TextFormField(
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      autocorrect: false,
-                      decoration: const InputDecoration(
-                        labelText: 'E-mail',
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: EdgeInsets.fromLTRB(20, 12, 20, 8),
-                      ),
-                      validator: _validateEmail,
+              child: AutofillGroup(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _isLogin ? 'Вхід в акаунт' : 'Створити акаунт',
+                      style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: fontColor),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                  _buildInputCard(
-                    child: TextFormField(
-                      controller: _passwordController,
-                      obscureText: _obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: 'Пароль',
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding:
-                            const EdgeInsets.fromLTRB(20, 12, 20, 8),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                            color: Colors.grey,
-                          ),
-                          onPressed: () => setState(
-                              () => _obscurePassword = !_obscurePassword),
+                    const SizedBox(height: 36),
+                    _buildInputCard(
+                      child: TextFormField(
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        autocorrect: false,
+                        textInputAction: TextInputAction.next,
+                        autofillHints: const [AutofillHints.email],
+                        decoration: const InputDecoration(
+                          labelText: 'E-mail',
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding: EdgeInsets.fromLTRB(20, 12, 20, 8),
                         ),
+                        validator: _validateEmail,
                       ),
-                      validator: _validatePassword,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Checkbox(
-                        value: _isChecked,
-                        activeColor: fontColor,
-                        onChanged: (value) =>
-                            setState(() => _isChecked = value ?? false),
-                      ),
-                      Expanded(
-                        child: RichText(
-                          text: TextSpan(
-                            style: const TextStyle(
-                                fontSize: 14, color: Colors.grey),
-                            children: [
-                              const TextSpan(text: 'Я погоджуюсь з '),
-                              TextSpan(
-                                text: 'Політикою конфіденційності',
-                                style: const TextStyle(
-                                    color: Colors.blue,
-                                    decoration: TextDecoration.underline),
-                                recognizer: TapGestureRecognizer()
-                                  ..onTap = _showPrivacyPolicy,
-                              ),
-                            ],
+                    _buildInputCard(
+                      child: TextFormField(
+                        controller: _passwordController,
+                        obscureText: _obscurePassword,
+                        textInputAction: TextInputAction.done,
+                        autofillHints: _isLogin
+                            ? const [AutofillHints.password]
+                            : const [AutofillHints.newPassword],
+                        onFieldSubmitted: (_) => _submitForm(),
+                        decoration: InputDecoration(
+                          labelText: 'Пароль',
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding:
+                              const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                              color: Colors.grey,
+                            ),
+                            onPressed: () => setState(
+                                () => _obscurePassword = !_obscurePassword),
                           ),
                         ),
+                        validator: _validatePassword,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  ElevatedButton(
-                    onPressed: _isChecked && !_isLoading ? _submitForm : null,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: fontColor,
-                      disabledBackgroundColor: Colors.grey.shade400,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
                     ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.white),
-                          )
-                        : Text(
-                            _isLogin ? 'Увійти' : 'Зареєструватися',
-                            style: const TextStyle(
-                                fontSize: 16,
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Checkbox(
+                          value: _isChecked,
+                          activeColor: fontColor,
+                          onChanged: (value) =>
+                              setState(() => _isChecked = value ?? false),
+                        ),
+                        Expanded(
+                          child: RichText(
+                            text: TextSpan(
+                              style: const TextStyle(
+                                  fontSize: 14, color: Colors.grey),
+                              children: [
+                                const TextSpan(text: 'Я погоджуюсь з '),
+                                TextSpan(
+                                  text: 'Політикою конфіденційності',
+                                  style: const TextStyle(
+                                      color: Colors.blue,
+                                      decoration: TextDecoration.underline),
+                                  recognizer: TapGestureRecognizer()
+                                    ..onTap = _showPrivacyPolicy,
+                                ),
+                              ],
+                            ),
                           ),
-                  ),
-                  TextButton(
-                    onPressed: _isLoading
-                        ? null
-                        : () => setState(() => _isLogin = !_isLogin),
-                    child: Text(
-                      _isLogin
-                          ? 'Ще немає акаунта? Зареєструватися'
-                          : 'Вже маєте акаунт? Увійти',
-                      style: const TextStyle(color: fontColor),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Вхід через Google поки не підключений.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: lightTextColor, fontSize: 12),
-                  ),
-                ],
+                    const SizedBox(height: 24),
+                    ElevatedButton(
+                      onPressed: _isChecked && !_isLoading ? _submitForm : null,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: fontColor,
+                        disabledBackgroundColor: Colors.grey.shade400,
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                      child: _isLoading
+                          ? const SizedBox(
+                              height: 20,
+                              width: 20,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white),
+                            )
+                          : Text(
+                              _isLogin ? 'Увійти' : 'Зареєструватися',
+                              style: const TextStyle(
+                                  fontSize: 16,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                    ),
+                    TextButton(
+                      onPressed: _isLoading
+                          ? null
+                          : () => setState(() => _isLogin = !_isLogin),
+                      child: Text(
+                        _isLogin
+                            ? 'Ще немає акаунта? Зареєструватися'
+                            : 'Вже маєте акаунт? Увійти',
+                        style: const TextStyle(color: fontColor),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Вхід через Google поки не підключений.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: lightTextColor, fontSize: 12),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

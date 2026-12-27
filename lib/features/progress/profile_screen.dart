@@ -97,36 +97,33 @@ class ProfileScreen extends StatelessWidget {
                         ),
                         SizedBox(height: isMobile ? 6 : 12),
                         GestureDetector(
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (context) => ProfileEditScreen(
-                                  initialName: userName,
-                                  initialAvatar: avatarUrl,
-                                ),
-                              ),
-                            );
-                          },
-                          child: Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: isMobile ? 5 : 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: const Text(
-                              "Редагувати профіль",
-                              style: TextStyle(
-                                color: fontColor,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ),
+  onTap: () {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const ProfileEditScreen(),
+      ),
+    );
+  },
+  child: Container(
+    padding: EdgeInsets.symmetric(
+      horizontal: 14,
+      vertical: isMobile ? 5 : 8,
+    ),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: const Text(
+      "Редагувати профіль",
+      style: TextStyle(
+        color: fontColor,
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  ),
+),
                       ],
                     ),
                   ),

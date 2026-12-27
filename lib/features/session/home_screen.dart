@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../../core/widgets.dart';
 import '../../models/audio_chunk.dart';
@@ -36,15 +37,12 @@ class _ConversationMessage {
   });
 }
 
-class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen> {
   ConversationState _currentState = ConversationState.listening;
 
   final List<_ConversationMessage> _messages = [];
   final ScrollController _scrollController = ScrollController();
 
-  late final AnimationController _pulseController;
-  late final Animation<double> _pulseAnimation;
   late final AudioRecorderService _recorderService;
 
   bool _isConversationActive = false;
@@ -70,29 +68,14 @@ class _HomeScreenState extends State<HomeScreen>
   void initState() {
     super.initState();
 
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-
-    _pulseAnimation = Tween<double>(
-      begin: 1.0,
-      end: 1.13,
-    ).animate(
-      CurvedAnimation(
-        parent: _pulseController,
-        curve: Curves.easeInOut,
-      ),
-    );
-
     _recorderService = AudioRecorderService(
       onSpeechStateChanged: _onSpeechStateChanged,
       onAmplitudeChanged: (level) {
         if (!mounted || !_isConversationActive || _isPaused) return;
-        if (level > 0.15 && _showSilenceHint) {
+        if (level > 0.25 && _showSilenceHint) {
           _resetSilenceTimer();
         }
-        if ((level - _voiceLevelNotifier.value).abs() > 0.03 || level == 0.0) {
+        if ((level - _voiceLevelNotifier.value).abs() > 0.04 || level == 0.0) {
           _voiceLevelNotifier.value = level;
         }
       },
@@ -127,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen>
 
       _silenceSeconds++;
 
-      if (_silenceSeconds == 15 && !_showSilenceHint) {
+      if (_silenceSeconds >= 15 && _silenceSeconds < 30 && !_showSilenceHint) {
         setState(() => _showSilenceHint = true);
       } else if (_silenceSeconds >= 30) {
         _silenceTimer?.cancel();
@@ -157,12 +140,6 @@ class _HomeScreenState extends State<HomeScreen>
           ? ConversationState.speaking
           : ConversationState.listening;
     });
-
-    if (isSpeaking) {
-      _pulseController.repeat(reverse: true);
-    } else {
-      _pulseController.stop();
-    }
   }
 
   Future<void> _handleNewChunk(AudioChunk chunk) async {
@@ -190,7 +167,6 @@ class _HomeScreenState extends State<HomeScreen>
         debugPrint('Додано нових слів до словника: ${newWords.length}');
       }
       if (result['end_session'] == true) {
-        // Даємо recorder завершити поточну ротацію чанка перед stopSession.
         Future<void>.delayed(const Duration(milliseconds: 200), () {
           if (mounted && _isRunning) _endConversation();
         });
@@ -199,22 +175,22 @@ class _HomeScreenState extends State<HomeScreen>
       if (!_failedChunks.any((item) => item.filePath == chunk.filePath)) {
         _failedChunks.add(chunk);
       }
-      _showErrorSnackBar('Не вдалося надіслати аудіофрагмент. Спробую повторити перед завершенням сесії.');
+      _showErrorSnackBar(
+          'Не вдалося надіслати аудіофрагмент. Спробую повторити перед завершенням сесії.');
       debugPrint('Chunk upload failed: $e');
     } finally {
-      if (uploadSucceeded) {
+      if (uploadSucceeded && !kIsWeb) {
         try {
           final file = File(chunk.filePath);
           if (await file.exists()) await file.delete();
-        } catch (_) {
-          // Тимчасовий файл не впливає на завершення голосової сесії.
-        }
+        } catch (_) {}
       }
       if (mounted) {
         setState(() => _isUploadingChunk = false);
         if (_isConversationActive &&
             _currentState == ConversationState.thinking) {
           _currentState = ConversationState.listening;
+          _resetSilenceTimer();
         }
       }
     }
@@ -251,7 +227,6 @@ class _HomeScreenState extends State<HomeScreen>
         sessionId: serverSessionId,
       );
       if (!started) {
-        // Не залишаємо порожню активну сесію, якщо користувач не надав доступ до мікрофона.
         await SessionsApi.finishSession(serverSessionId);
         return;
       }
@@ -295,7 +270,6 @@ class _HomeScreenState extends State<HomeScreen>
     } else {
       _stopSilenceMonitor();
       await _recorderService.pauseSession();
-      _pulseController.stop();
       if (!mounted) return;
       _voiceLevelNotifier.value = 0.0;
       setState(() {
@@ -305,7 +279,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  // ignore: unused_element
   void _addMessage(String text, bool isUser) {
     if (!mounted) return;
 
@@ -337,17 +310,15 @@ class _HomeScreenState extends State<HomeScreen>
     final sessionId = _sessionId;
 
     try {
-      // stopSession чекає на відправлення останнього аудіофрагмента.
       await _recorderService.stopSession();
-      _pulseController.stop();
       if (sessionId == null) throw Exception('Не знайдено ID сесії.');
 
-      // Повторно надсилаємо чанки, які не вдалося передати під час запису.
       for (final failedChunk in List<AudioChunk>.from(_failedChunks)) {
         await _handleNewChunk(failedChunk);
       }
       if (_failedChunks.isNotEmpty) {
-        throw Exception('Не вдалося передати ${_failedChunks.length} аудіофрагмент(и). Перевір інтернет і повтори завершення.');
+        throw Exception(
+            'Не вдалося передати ${_failedChunks.length} аудіофрагмент(и). Перевір інтернет і повтори завершення.');
       }
 
       final finished = await SessionsApi.finishSession(sessionId);
@@ -373,14 +344,13 @@ class _HomeScreenState extends State<HomeScreen>
       }
     } catch (e) {
       if (mounted) {
-        // Залишаємо екран активним: повторне натискання кнопки завершення
-        // повторить передачу чанків або запит /finish.
         setState(() {
           _isConversationActive = true;
           _isRunning = true;
           _currentState = ConversationState.listening;
         });
-        _showErrorSnackBar('Не вдалося завершити сесію: $e. Натисни кнопку завершення ще раз після перевірки з’єднання.');
+        _showErrorSnackBar(
+            'Не вдалося завершити сесію: $e. Натисни кнопку завершення ще раз після перевірки з’єднання.');
       }
     } finally {
       if (mounted) {
@@ -420,10 +390,12 @@ class _HomeScreenState extends State<HomeScreen>
               Text('Англійських слів: ${metric('english_words')}'),
               Text('Частка англійської: ${metric('english_ratio')}%'),
               Text('Реплік: ${metric('turn_count')}'),
-              Text('Унікальних англійських слів: ${metric('unique_english_words')}'),
+              Text(
+                  'Унікальних англійських слів: ${metric('unique_english_words')}'),
               Text('Нових слів у словнику: ${metric('new_words')}'),
               if (report['confidence_score'] != null)
-                Text('Впевненість ШІ: ${(100 * (report['confidence_score'] as num)).toStringAsFixed(0)}%'),
+                Text(
+                    'Впевненість ШІ: ${(100 * (report['confidence_score'] as num)).toStringAsFixed(0)}%'),
               const Divider(height: 20),
               for (final entry in breakdown.entries)
                 if (entry.value is Map) ...[
@@ -479,7 +451,7 @@ class _HomeScreenState extends State<HomeScreen>
       return 'На паузі';
     }
     if (_showSilenceHint) {
-      return 'Не чую тебе - перевір мікрофон або говори';
+      return 'Не чую тебе, перевір мікрофон або говори';
     }
     switch (_currentState) {
       case ConversationState.speaking:
@@ -491,14 +463,15 @@ class _HomeScreenState extends State<HomeScreen>
       case ConversationState.listening:
         return _isUploadingChunk
             ? 'Обробляю фрагмент...'
-            : (_demoFinished ? 'Натисни , щоб почати знову' : 'Слухаю тебе...');
+            : (_demoFinished ? 'Натисни, щоб почати знову' : 'Слухаю тебе...');
     }
   }
 
   Widget _buildMicrophone({
     required bool compact,
   }) {
-    final isSpeaking = _currentState == ConversationState.speaking && !_demoFinished;
+    final isSpeaking =
+        _currentState == ConversationState.speaking && !_demoFinished;
     final size = compact ? 76.0 : 140.0;
     final showLoader = _isStarting || (compact && _isFinishing);
 
@@ -532,61 +505,60 @@ class _HomeScreenState extends State<HomeScreen>
                   (compact && isSpeaking && !_isPaused && !_isFinishing)
                       ? voiceLevel
                       : 0.0;
+              final glowColor = compact && isSpeaking
+                  ? Colors.redAccent
+                  : const Color(0xFF466B88);
 
-              return TweenAnimationBuilder<double>(
-                tween: Tween<double>(begin: 0.0, end: targetLevel),
+              return AnimatedScale(
+                scale: compact && isSpeaking ? 1.0 + 0.14 * targetLevel : 1.0,
                 duration: const Duration(milliseconds: 120),
                 curve: Curves.easeOut,
-                builder: (context, level, child) {
-                  final glowColor = compact && isSpeaking
-                      ? Colors.redAccent
-                      : const Color(0xFF466B88);
-
-                  return Transform.scale(
-                    scale: compact && isSpeaking ? 1.0 + 0.14 * level : 1.0,
-                    child: Container(
-                      width: size,
-                      height: size,
-                      decoration: BoxDecoration(
-                        color: compact && isSpeaking
-                            ? Colors.redAccent
-                            : Colors.black,
-                        shape: BoxShape.circle,
-                        boxShadow: compact &&
-                                !_isFinishing &&
-                                !_isPaused &&
-                                !_demoFinished
-                            ? [
-                                BoxShadow(
-                                  color: glowColor.withValues(
-                                    alpha: isSpeaking ? 0.35 + 0.45 * level : 0.25,
-                                  ),
-                                  blurRadius: isSpeaking ? 18 + 34 * level : 16,
-                                  spreadRadius: isSpeaking ? 4 + 20 * level : 2,
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: child,
-                    ),
-                  );
-                },
-                child: showLoader
-                    ? Center(
-                        child: SizedBox(
-                          width: compact ? 28 : 42,
-                          height: compact ? 28 : 42,
-                          child: const CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 3,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  curve: Curves.easeOut,
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: compact && isSpeaking
+                        ? Colors.redAccent
+                        : Colors.black,
+                    shape: BoxShape.circle,
+                    boxShadow: compact &&
+                            !_isFinishing &&
+                            !_isPaused &&
+                            !_demoFinished
+                        ? [
+                            BoxShadow(
+                              color: glowColor.withValues(
+                                alpha: isSpeaking
+                                    ? 0.35 + 0.45 * targetLevel
+                                    : 0.25,
+                              ),
+                              blurRadius:
+                                  isSpeaking ? 18 + 34 * targetLevel : 16,
+                              spreadRadius:
+                                  isSpeaking ? 4 + 20 * targetLevel : 2,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: showLoader
+                      ? Center(
+                          child: SizedBox(
+                            width: compact ? 28 : 42,
+                            height: compact ? 28 : 42,
+                            child: const CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 3,
+                            ),
                           ),
+                        )
+                      : Icon(
+                          Icons.mic_none_rounded,
+                          color: Colors.white,
+                          size: compact ? 38 : 70,
                         ),
-                      )
-                    : Icon(
-                        Icons.mic_none_rounded,
-                        color: Colors.white,
-                        size: compact ? 38 : 70,
-                      ),
+                ),
               );
             },
           ),
@@ -609,39 +581,28 @@ class _HomeScreenState extends State<HomeScreen>
     final isUser = message.isUser;
 
     return Align(
-      alignment: isUser
-          ? Alignment.centerRight
-          : Alignment.centerLeft,
-
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         constraints: BoxConstraints(
-          maxWidth:
-              MediaQuery.of(context).size.width * 0.78,
+          maxWidth: MediaQuery.of(context).size.width * 0.78,
         ),
-
         margin: const EdgeInsets.only(bottom: 9),
-
         padding: const EdgeInsets.symmetric(
           horizontal: 12,
           vertical: 9,
         ),
-
         decoration: BoxDecoration(
           color: isUser
               ? Colors.white
               : const Color.fromARGB(218, 70, 107, 136),
-
           borderRadius: BorderRadius.circular(15),
         ),
-
         child: Text(
           message.text,
-
           style: TextStyle(
             color: isUser
                 ? const Color.fromARGB(182, 0, 0, 0)
                 : Colors.white,
-
             fontSize: 13,
             height: 1.3,
           ),
@@ -661,7 +622,6 @@ class _HomeScreenState extends State<HomeScreen>
           children: [
             Text(
               'Розмова',
-
               style: TextStyle(
                 color: fontColor,
                 fontSize: 17,
@@ -670,40 +630,30 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ],
         ),
-
         const SizedBox(height: 4),
-
         Expanded(
           child: _messages.isEmpty
               ? const Center(
                   child: Text(
                     'Розкажи мені щось...',
-
                     style: TextStyle(
                       color: fontColor,
                       fontSize: 14,
                     ),
                   ),
                 )
-
               : ListView.builder(
                   controller: _scrollController,
-
                   padding: const EdgeInsets.only(
                     top: 4,
                     bottom: 8,
                   ),
-
                   itemCount: _messages.length,
-
                   itemBuilder: (context, index) {
-                    return _buildMessage(
-                      _messages[index],
-                    );
+                    return _buildMessage(_messages[index]);
                   },
                 ),
         ),
-
         Padding(
           padding: const EdgeInsets.only(
             top: 5,
@@ -722,37 +672,40 @@ class _HomeScreenState extends State<HomeScreen>
                     GestureDetector(
                       onTap: _isFinishing
                           ? null
-                          : (_demoFinished ? _startConversation : _endConversation),
+                          : (_demoFinished
+                              ? _startConversation
+                              : _endConversation),
                       child: _buildMicrophone(compact: true),
                     ),
-                    Positioned(
-                      left: MediaQuery.of(context).size.width / 2 + 28,
-                      child: GestureDetector(
-                        onTap: (_isFinishing || _demoFinished) ? null : _togglePause,
-                        child: Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.08),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Icon(
-                            _isPaused
-                                ? Icons.play_arrow_rounded
-                                : Icons.pause_rounded,
-                            color: fontColor,
-                            size: 28,
+                    if (_isRunning && !_demoFinished)
+                      Positioned(
+                        left: MediaQuery.of(context).size.width / 2 + 28,
+                        child: GestureDetector(
+                          onTap: _isFinishing ? null : _togglePause,
+                          child: Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              _isPaused
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.pause_rounded,
+                              color: fontColor,
+                              size: 28,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -796,49 +749,38 @@ class _HomeScreenState extends State<HomeScreen>
   Widget build(BuildContext context) {
     return Container(
       color: bgColor,
-
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: 26,
             vertical: 18,
           ),
-
           child: Column(
             children: [
               HeaderLeft(
                 userName: widget.userName,
                 avatarUrl: widget.avatarUrl,
               ),
-
               const SizedBox(height: 30),
-
               const WeekStrikeWidget(),
-
               const SizedBox(height: 22),
-
               Expanded(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 400),
-
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
-
                   transitionBuilder: (child, animation) {
                     return FadeTransition(
                       opacity: animation,
-
                       child: SlideTransition(
                         position: Tween<Offset>(
                           begin: const Offset(0, 0.06),
                           end: Offset.zero,
                         ).animate(animation),
-
                         child: child,
                       ),
                     );
                   },
-
                   child: _isConversationActive
                       ? _buildConversationArea()
                       : _buildWelcomeArea(),
@@ -858,16 +800,12 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildWelcomeArea() {
     return Center(
       key: const ValueKey('welcome'),
-
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
-
         children: [
           const Text(
             '🥲 Сьогодні трошки сумно,\nрозкажи щось!',
-
             textAlign: TextAlign.center,
-
             style: TextStyle(
               fontSize: 18,
               height: 1.45,
@@ -875,15 +813,10 @@ class _HomeScreenState extends State<HomeScreen>
               fontWeight: FontWeight.w600,
             ),
           ),
-
           const SizedBox(height: 45),
-
           GestureDetector(
             onTap: _startConversation,
-
-            child: _buildMicrophone(
-              compact: false,
-            ),
+            child: _buildMicrophone(compact: false),
           ),
         ],
       ),
@@ -899,9 +832,7 @@ class _HomeScreenState extends State<HomeScreen>
     _stopSilenceMonitor();
     _voiceLevelNotifier.dispose();
     _recorderService.dispose();
-    _pulseController.dispose();
     _scrollController.dispose();
-
     super.dispose();
   }
 }

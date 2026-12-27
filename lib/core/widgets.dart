@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import '../features/progress/profile_screen.dart'; 
+import 'package:flutter/material.dart';
+import '../features/progress/profile_screen.dart';
 import '../features/settings/settings_screen.dart'; // ПІДКЛЮЧЕНО ЕКРАН НАЛАШТУВАНЬ
 
 const Color bgColor = Color(0xFFDEE6F2);
@@ -14,9 +15,54 @@ class SafeAvatar extends StatelessWidget {
 
   const SafeAvatar({super.key, required this.url, required this.radius});
 
+  Widget _buildAvatarContent(double size) {
+    if (url.isEmpty) {
+      return Icon(Icons.person, size: radius, color: fontColor);
+    }
+
+    // 1. Підтримка збереженої аватарки у форматі base64 (Web + Mobile)
+    if (url.startsWith('data:image')) {
+      final commaIndex = url.indexOf(',');
+      if (commaIndex != -1) {
+        try {
+          final bytes = base64Decode(url.substring(commaIndex + 1));
+          return Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            width: size,
+            height: size,
+            errorBuilder: (c, e, s) =>
+                Icon(Icons.broken_image, size: radius, color: Colors.red),
+          );
+        } catch (_) {
+          return Icon(Icons.broken_image, size: radius, color: Colors.red);
+        }
+      }
+    }
+
+    // 2. Мережеве зображення або blob URL
+    final bool isNetwork =
+        url.startsWith('http') || url.startsWith('blob:') || kIsWeb;
+    if (isNetwork) {
+      return Image.network(
+        url,
+        fit: BoxFit.cover,
+        errorBuilder: (c, e, s) =>
+            Icon(Icons.error_outline, size: radius, color: Colors.red),
+      );
+    }
+
+    // 3. Локальний файл (для мобільних)
+    return Image.file(
+      File(url),
+      fit: BoxFit.cover,
+      errorBuilder: (c, e, s) =>
+          Icon(Icons.broken_image, size: radius, color: Colors.red),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bool isNetwork = url.startsWith('http') || url.startsWith('blob:') || kIsWeb;
     final double size = radius * 2;
 
     return ClipOval(
@@ -24,19 +70,7 @@ class SafeAvatar extends StatelessWidget {
         width: size,
         height: size,
         color: Colors.white,
-        child: url.isEmpty
-            ? Icon(Icons.person, size: radius, color: fontColor)
-            : (isNetwork
-                ? Image.network(
-                    url,
-                    fit: BoxFit.cover,
-                    errorBuilder: (c, e, s) => Icon(Icons.error_outline, size: radius, color: Colors.red),
-                  )
-                : Image.file(
-                    File(url),
-                    fit: BoxFit.cover,
-                    errorBuilder: (c, e, s) => Icon(Icons.broken_image, size: radius, color: Colors.red),
-                  )),
+        child: _buildAvatarContent(size),
       ),
     );
   }
@@ -101,7 +135,6 @@ class HeaderLeft extends StatelessWidget {
             color: fontColor,
           ),
           onPressed: () {
-            // ПЕРЕХІД НА НАЛАШТУВАННЯ
             Navigator.push(
               context,
               MaterialPageRoute(builder: (context) => const SettingsScreen()),
@@ -136,7 +169,6 @@ class HeaderRight extends StatelessWidget {
             color: fontColor,
           ),
           onPressed: () {
-            // ПЕРЕХІД НА НАЛАШТУВАННЯ
             Navigator.push(
               context,
               MaterialPageRoute(builder: (context) => const SettingsScreen()),
@@ -233,7 +265,6 @@ class WeekStrikeWidget extends StatelessWidget {
     DateTime today = DateTime.now();
     List<String> weekDays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     List<Map<String, dynamic>> week = [];
-
     for (int i = -3; i <= 3; i++) {
       DateTime date = today.add(Duration(days: i));
       Color color = Colors.transparent;
@@ -276,8 +307,8 @@ class WeekStrikeWidget extends StatelessWidget {
                   color: day["color"],
                   shape: BoxShape.circle,
                   border: day["today"]
-                    ? Border.all(color: Colors.white, width: 2)
-                    : null,
+                      ? Border.all(color: Colors.white, width: 2)
+                      : null,
                 ),
                 child: Text(
                   day["number"],

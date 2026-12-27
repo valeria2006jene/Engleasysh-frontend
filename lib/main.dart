@@ -3,6 +3,7 @@ import 'features/session/home_screen.dart';
 import 'features/progress/history_screen.dart';
 import 'features/dictionary/dictionary_screen.dart';
 import 'features/auth/onboarding_screen.dart';
+import 'services/profile_storage.dart';
 
 const Color bgColor = Color(0xFFDEE6F2);
 const Color fontColor = Color(0xFF2D4B63);
@@ -31,7 +32,22 @@ bool globalDarkModeEnabled = false;
 // ЗАПУСК ЗАСТОСУНКУ
 // ======================================================
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Підтягуємо збережений email та профіль ще до побудови першого екрана
+  final savedEmail = await ProfileStorage.getCurrentEmail();
+  if (savedEmail != null && savedEmail.isNotEmpty) {
+    globalUserEmail = savedEmail;
+    final saved = await ProfileStorage.loadProfile(savedEmail);
+    if (saved != null) {
+      if (saved['name']!.isNotEmpty) globalUserName = saved['name']!;
+      if (saved['status']!.isNotEmpty) globalUserStatus = saved['status']!;
+      if (saved['phone']!.isNotEmpty) globalUserPhone = saved['phone']!;
+      if (saved['avatar']!.isNotEmpty) globalUserAvatar = saved['avatar']!;
+    }
+  }
+
   runApp(const EnglysyshApp());
 }
 
@@ -43,12 +59,10 @@ class EnglysyshApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: "Engleasysh",
-
       theme: ThemeData(
         scaffoldBackgroundColor: bgColor,
         fontFamily: "Inter",
       ),
-
       home: const OnboardingScreen(),
     );
   }
@@ -94,16 +108,13 @@ class _MainNavigatorState extends State<MainNavigator> {
 
     return GestureDetector(
       onTap: () => changeScreen(index),
-
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
-
         transform: Matrix4.translationValues(
           0,
           active ? -8 : 0,
           0,
         ),
-
         child: Image.asset(
           asset,
           width: 32,
@@ -125,13 +136,11 @@ class _MainNavigatorState extends State<MainNavigator> {
         userName: globalUserName,
         avatarUrl: globalUserAvatar,
       ),
-
       HistoryScreen(
         key: const ValueKey("history"),
         userName: globalUserName,
         avatarUrl: globalUserAvatar,
       ),
-
       DictionaryScreen(
         key: const ValueKey("dictionary"),
         userName: globalUserName,
@@ -155,27 +164,19 @@ class _MainNavigatorState extends State<MainNavigator> {
 
       bottomNavigationBar: SizedBox(
         height: 90,
-
         child: Container(
           color: bgColor,
-
           padding: const EdgeInsets.symmetric(
             horizontal: 40,
             vertical: 18,
           ),
-
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
-
             children: [
               navItem("assets/home.png", 0),
-
               const SizedBox(width: 56),
-
               navItem("assets/chat.png", 1),
-
               const SizedBox(width: 56),
-
               navItem("assets/book.png", 2),
             ],
           ),
